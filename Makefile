@@ -43,8 +43,14 @@ src/cpp/cwrap_hzcm.o: src/cpp/cwrap_hzcm.c src/hzcm.c
 	$(CC) $(CFLAGS) -c $< -o $@
 src/cpp/cwrap_hzjpg.o: src/cpp/cwrap_hzjpg.c src/hzjpg.c
 	$(CC) $(CFLAGS) -c $< -o $@
+# -fwrapv and -fno-fast-math are not tuning here, they are the codec's
+# determinism: DaVinci's arithmetic must wrap the same way on every build or
+# an archive stops being readable by the next one.  No -march on purpose, so
+# the portable scalar path is what ships; see cwrap_davinci.c.
+src/cpp/cwrap_davinci.o: src/cpp/cwrap_davinci.c $(wildcard src/davinci/*)
+	$(CC) $(CFLAGS) -fwrapv -fno-fast-math -c $< -o $@
 
-src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o
+src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o src/cpp/cwrap_davinci.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lzstd -llzma -lz -lpthread
 
 src/hzjpg: src/hzjpg.c

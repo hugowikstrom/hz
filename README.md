@@ -41,7 +41,7 @@ evaluation, with every number regenerable from `results/*.json`:
 
 
 ```bash
-make                       # builds hz, hzcm, hzjpg (needs libzstd-dev,
+make                       # builds hz (DaVinci linked in), hzcm, hzjpg (needs libzstd-dev,
                            # liblzma-dev, zlib1g-dev; g++ with C++17)
 ./src/hz mytree           # -> mytree.hz, ONE archive of the whole tree
 ./src/hz -d mytree.hz     # the tree back, bit for bit
@@ -195,7 +195,7 @@ answer: yes.
 | dedup | borg, restic, ZFS; chunking since LBFS (2001) | weaker — whole files, not chunks |
 | deflate back to raw + recipe | precomp, preflate, reflate | narrower — only streams zlib itself wrote |
 | lossless JPEG recoding | packJPG, Lepton (Dropbox 2016), brunsli → JPEG XL | **worse** — hZ −15.1 %, published −20 to −22 % |
-| context mixing (hzcm) | PAQ (Matt Mahoney), lpaq, zpaq, cmix | smaller model — paq8px beats hzcm on enwik8, 15.8 vs 20.4 MB |
+| context mixing (DaVinci, hzcm) | PAQ (Matt Mahoney), lpaq, zpaq, cmix | smaller model — paq8px beats DaVinci on enwik8, 15.8 vs 20.3 MB |
 | content-aware filter choice | FreeArc, zpaq method strings | same thought; hZ probes the data instead of trusting the extension |
 
 What is original is the packaging — the parts in one format with one
@@ -205,17 +205,49 @@ report §7.
 
 ---
 
-## hzcm: an in-house compressor for text and source code
+## DaVinci: the in-house compressor for text and source code
 
 Dictionary compressors pay bits for a reference even when the next
-character was completely predictable. hzcm predicts the next **bit** with
-eight models voting at once — byte contexts of order 0–8, a word model, a
-match model — weighted by a mixer that learns which model to trust in this
-kind of data. It beats `xz -9e` on both standard corpora: 1.677 bits/byte
-on Silesia and 1.713 on enwik8, between the dictionary compressors and the
-heavyweight context mixers on the LTCB scale, in a 30 kB binary with no
-built-in dictionaries at all. Its price is ~1 MB/s, which is why only mode
-`small` uses it, and only on blocks where it wins the probe.
+character was completely predictable. The context-mixing codec predicts the
+next **bit** instead, with many models voting at once, weighted by a mixer
+that learns which model to trust in this kind of data. There is no code
+table and no transmitted model, so nothing is spent describing how the
+prediction was made.
+
+hz has carried such a codec since the start — `hzcm`, eight models, 1.677
+bits/byte on Silesia. Since 2026-12-09 the automatic choice is **DaVinci**
+(`davinci`, frozen codec string `dvz`), its successor: 21 models, checksummed
+context rows, dual-rate counters, a two-layer integer mixer and an x86 call
+filter. On hz's own blocks:
+
+| `hz pack` on | before | after | | pack time |
+|:--|--:|--:|--:|:--|
+| `corpus/kod`, 58 196 050 B | 7 582 604 | 6 977 715 | **−8.0 %** | 64 s → 243 s |
+| `corpus/logg`, 238 699 136 B | 10 577 950 | 9 311 997 | **−12.0 %** | 73 s → 260 s |
+
+Whole archives in the default mode, no `--codec`, every one unpacked and
+compared against the source tree, and the old archives read back by the new
+binary. On the standard corpora the codec measures 1.517 bits/byte on
+Silesia (40 178 525 B, 18.9 % under `brotli -q 11`) against hzcm's 1.677,
+and 1.622 on enwik8 against 1.713.
+
+The pack time is the honest cost: roughly 3.7× for 8–12 % of the bytes. Mode
+`small` exists to be smallest and already pays for whole extra compressions
+to settle questions, so that is in character — but it is the reason mode
+`normal` does not touch this codec, and the reason the single-stream path is
+only taken below 64 MiB.
+
+The price is ~0.3 MB/s per stream against hzcm's ~1, which is why only mode
+`small` uses it, only on blocks where it wins the probe, and in parallel
+shards above 64 MiB. hzcm stays in the binary: every archive ever written
+with it still unpacks, and `--codec hzcm` still forces it.
+
+DaVinci lives in its own repository and is vendored into `src/davinci/`;
+its bitstream is a format constant of every archive that uses it, so that
+copy is not edited here. hz builds it **without** `-march`, so the portable
+scalar path is what ships, and the test suite checks that those bytes are
+identical to an upstream build with AVX-512 — otherwise an archive written
+on one machine would stop being readable on another.
 
 ---
 
@@ -225,7 +257,7 @@ built-in dictionaries at all. Its price is ~1 MB/s, which is why only mode
 |:--|:--|:--|
 | `fast` | zstd −3, no transforms | matches a plain `tar \| zstd -3` script (`-1`) |
 | `normal` | transforms on; zstd −19 or covering-dictionary xz by probe; opaque blocks settled by the two-step rule | `-4` .. `-6` |
-| `small` | plus hzcm where it wins (in parallel 32 MiB shards, `hzcm-p`, on blocks of 64 MiB and up), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
+| `small` | plus DaVinci where it wins (in parallel 32 MiB shards, `davinci-p`, on blocks of 64 MiB and up), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
 | `gpu` | plus hzlz (GPU LZ77) in the probe | never — see the GPU section |
 
 The difference between `normal` and `small` is time, not just codec
@@ -561,11 +593,12 @@ the default mode.
 src/cpp/main.cpp       command line and worker dispatch
 src/cpp/cli.cpp        the gzip surface
 src/cpp/archive.cpp    blocks, register (v1/v2/v3), pack/unpack
-src/cpp/codec.cpp      zstd/xz/hzcm/hzlz + the probe
+src/cpp/codec.cpp      zstd/xz/DaVinci/hzcm/hzlz + the probe
 src/cpp/transform.cpp  PNG recipes and the JPEG worker calls
 src/cpp/tree.cpp       classification and the tree walk
 src/cpp/worker.cpp     fork/exec workers (the three traps are commented)
-src/hzcm.c             the context mixer (also a standalone binary)
+src/hzcm.c             the first context mixer (also a standalone binary)
+src/davinci/           DaVinci, vendored from its own repository
 src/hzjpg.c            the JPEG recoder (also a standalone binary)
 src/hzgpu.c            the Vulkan measurement instrument
 portable/hzpy.py       the stdlib-Python portable implementation
@@ -623,7 +656,8 @@ outside that boundary.
   enwik8 — a pure entropy stage cannot beat match finding, and zstd's
   FSE is already ANS. The code lives in git history; the measurement is
   the answer.
-* **hzcm is slow** (~1 MB/s per stream) and only mode `small` uses it.
+* **The context mixer is slow** — DaVinci ~0.3 MB/s per stream, hzcm ~1 —
+  and only mode `small` uses it.
   Blocks of 64 MiB and up are coded as `hzcm-p` — independent 32 MiB
   shards in parallel — which cut enwik8 from 129/132 s (pack/unpack) to
   49/43 s for +1.9 % size. `--codec hzcm` still forces the single-stream

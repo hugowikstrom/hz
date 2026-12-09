@@ -278,19 +278,34 @@ Byte xz_decompress(const u8 *d, size_t n, u64 raw_len) {
 // counters), plus about twice the input for buffers. A fixed gate of four
 // underused a 28 GB machine and would overuse a 4 GB one; a budget fits
 // both, and a lone request always passes so the gate cannot deadlock.
-u64 nvcm_mem_needed(size_t n) {
-    return (550ull << 20) + 2 * (u64)n + (16ull << 20);
-}
 MemoryGate nvcm_gate(std::max<u64>(free_memory() / 2, (u64)1200 << 20));
 
-Byte nvcm_run(const char *cmd, const u8 *d, size_t n) {
-    const u64 need = nvcm_mem_needed(n);
+// Both context-mixing codecs draw on the same budget, because they draw on
+// the same memory: running one of each at once costs as much as two of
+// either.  DaVinci asks for a little more - a 512 MiB table at the default
+// level against hzcm's ~550 MB total - and for enough slack that a worker
+// that cannot get its table fails cleanly instead of writing a short stream.
+Byte cm_run(const char *tool, const char *cmd, const u8 *d, size_t n, u64 table) {
+    const u64 need = table + 2 * (u64)n + (16ull << 20);
     nvcm_gate.take(need);
     struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
     int exit_code = 0;
-    Byte out = run_self({"hzcm", cmd}, d, n, &exit_code);
-    if (exit_code != 0) throw Error(strf("hzcm %s: exit status %d", cmd, exit_code));
+    Byte out = run_self({tool, cmd}, d, n, &exit_code);
+    if (exit_code != 0) throw Error(strf("%s %s: exit status %d", tool, cmd, exit_code));
     return out;
+}
+
+Byte nvcm_run(const char *cmd, const u8 *d, size_t n) {
+    return cm_run("hzcm", cmd, d, n, 550ull << 20);
+}
+
+// --- dvz: DaVinci -----------------------------------------------------------
+// The successor codec, wired in beside hzcm rather than over it, so an
+// archive written with either stays readable and the two can be measured
+// against each other on the same blocks.  Same worker-process discipline:
+// the code is linked in, but a broken stream can only kill the worker.
+Byte dv_run(const char *cmd, const u8 *d, size_t n) {
+    return cm_run("davinci", cmd, d, n, 600ull << 20);
 }
 
 // --- nvcm-p: nvcm in parallel shards ------------------------------------------
@@ -318,6 +333,10 @@ Byte nvcm_run(const char *cmd, const u8 *d, size_t n) {
 // block was small enough to stay plain "nvcm").
 constexpr size_t NVCM_SHARD = 32u << 20;
 constexpr char NVCMP_MAGIC[6] = {'N','V','C','M','P','1'};
+// DaVinci's own container.  Same layout, different magic, because the shards
+// inside are a different bitstream and a reader must not be able to mistake
+// one for the other.
+constexpr char DVZP_MAGIC[6] = {'D','V','Z','P','1'};
 
 // The shard pool honors the caller's job budget. It used to ask the
 // hardware directly and ignore -j entirely, so `hz pack -j 1` on text
@@ -354,16 +373,18 @@ void shard_parallel(size_t count, int threads, const std::function<void(size_t)>
     if (!first_err.empty()) throw Error(first_err);
 }
 
-Byte nvcmp_compress(const u8 *d, size_t n, int threads) {
+Byte shard_compress(const u8 *d, size_t n, int threads, const char *tool,
+                    const char magic[6]) {
     const size_t K = (n + NVCM_SHARD - 1) / NVCM_SHARD;
     std::vector<Byte> shards(K);
     shard_parallel(K, threads, [&](size_t i) {
         size_t off = i * NVCM_SHARD;
         size_t len = std::min(NVCM_SHARD, n - off);
-        shards[i] = nvcm_run("pack", d + off, len);
+        shards[i] = cm_run(tool, "pack", d + off, len,
+                           strcmp(tool, "hzcm") == 0 ? 550ull << 20 : 600ull << 20);
     });
     Byte out;
-    out.insert(out.end(), NVCMP_MAGIC, NVCMP_MAGIC + 6);
+    out.insert(out.end(), magic, magic + 6);
     auto u32v = [&](u32 v) { for (int i = 0; i < 4; i++) out.push_back((u8)(v >> (8*i))); };
     auto u64v = [&](u64 v) { for (int i = 0; i < 8; i++) out.push_back((u8)(v >> (8*i))); };
     u32v((u32)K);
@@ -373,29 +394,44 @@ Byte nvcmp_compress(const u8 *d, size_t n, int threads) {
     return out;
 }
 
-Byte nvcmp_decompress(const u8 *d, size_t n, int threads) {
-    if (n < 18 || memcmp(d, NVCMP_MAGIC, 6)) throw Error("nvcm-p: broken container");
+Byte shard_decompress(const u8 *d, size_t n, int threads, const char *tool,
+                      const char magic[6], const char *label) {
+    if (n < 18 || memcmp(d, magic, 6)) throw Error(strf("%s: broken container", label));
     size_t i = 6;
     auto u32v = [&]() { u32 v = 0; for (int k = 0; k < 4; k++) v |= (u32)d[i+k] << (8*k); i += 4; return v; };
     auto u64v = [&]() { u64 v = 0; for (int k = 0; k < 8; k++) v |= (u64)d[i+k] << (8*k); i += 8; return v; };
     const u32 K = u32v();
     const u64 raw_total = u64v();
-    if (i + (size_t)K * 8 > n) throw Error("nvcm-p: truncated header");
+    if (i + (size_t)K * 8 > n) throw Error(strf("%s: truncated header", label));
     std::vector<u64> clen(K);
     for (u32 k = 0; k < K; k++) clen[k] = u64v();
     std::vector<u64> coff(K);
     u64 pos = i;
     for (u32 k = 0; k < K; k++) { coff[k] = pos; pos += clen[k]; }
-    if (pos != n) throw Error("nvcm-p: lengths do not match the container");
+    if (pos != n) throw Error(strf("%s: lengths do not match the container", label));
     Byte out(raw_total);
     shard_parallel(K, threads, [&](size_t k) {
         size_t roff = k * NVCM_SHARD;
         size_t rlen = std::min<size_t>(NVCM_SHARD, raw_total - roff);
-        Byte piece = nvcm_run("unpack", d + coff[k], clen[k]);
-        if (piece.size() != rlen) throw Error("nvcm-p: shard has the wrong length");
+        Byte piece = cm_run(tool, "unpack", d + coff[k], clen[k],
+                            strcmp(tool, "hzcm") == 0 ? 550ull << 20 : 600ull << 20);
+        if (piece.size() != rlen) throw Error(strf("%s: shard has the wrong length", label));
         memcpy(out.data() + roff, piece.data(), rlen);
     });
     return out;
+}
+
+Byte nvcmp_compress(const u8 *d, size_t n, int threads) {
+    return shard_compress(d, n, threads, "hzcm", NVCMP_MAGIC);
+}
+Byte nvcmp_decompress(const u8 *d, size_t n, int threads) {
+    return shard_decompress(d, n, threads, "hzcm", NVCMP_MAGIC, "nvcm-p");
+}
+Byte dvzp_compress(const u8 *d, size_t n, int threads) {
+    return shard_compress(d, n, threads, "davinci", DVZP_MAGIC);
+}
+Byte dvzp_decompress(const u8 *d, size_t n, int threads) {
+    return shard_decompress(d, n, threads, "davinci", DVZP_MAGIC, "dvz-p");
 }
 
 }  // namespace
@@ -407,6 +443,8 @@ Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
     if (codec == "xz9e-j0") return xz_compress(d, n, threads, 0, concurrent);
     if (codec == "nvcm") return nvcm_run("pack", d, n);
     if (codec == "nvcm-p") return nvcmp_compress(d, n, threads);
+    if (codec == "dvz")   return dv_run("pack", d, n);
+    if (codec == "dvz-p") return dvzp_compress(d, n, threads);
     if (codec == "nvlz") {
         // The GPU codec lives in hzgpu — a separate program, because the
         // Vulkan dependency must not get into nvz. A measurement
@@ -427,6 +465,8 @@ Byte decompress(const std::string &codec, const u8 *d, size_t n, u64 raw_len,
     if (codec == "nvcm" || codec == "nvz")   // old archives say "nvz" (pre-rename)
         return nvcm_run("unpack", d, n);
     if (codec == "nvcm-p") return nvcmp_decompress(d, n, threads);
+    if (codec == "dvz")   return dv_run("unpack", d, n);
+    if (codec == "dvz-p") return dvzp_decompress(d, n, threads);
     if (codec == "nvlz") {
         int exit_code = 0;
         Byte out = run_program(sibling_binary("hzgpu"), {"unpack", "--quiet"}, d, n, &exit_code);
@@ -485,10 +525,27 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // blocks) zstd stands in; spelled out because `std::min(zb, xb)` with
     // xb == 0 silently made the threshold unbeatable.
     const size_t cheap_ref = xb ? std::min(zb, xb) : zb;
+    // The context-mixing candidate is DaVinci, measured on hz's own blocks
+    // against the hzcm it replaces:
+    //
+    //     corpus kod   58 196 050 B   hzcm 7 582 604 -> dvz 6 977 715   -8.0 %
+    //     corpus logg 238 699 136 B   hzcm 10 365 874 -> dvz 9 311 997  -10.2 %
+    //
+    // and on the standard corpora, -9.6 % on Silesia and -5.3 % on enwik8.
+    // It wins everywhere measured, so hzcm is no longer a candidate; it is
+    // kept for reading older archives and for --codec hzcm.
+    //
+    // The probe is run with DaVinci itself rather than with cheap hzcm and
+    // a scaling factor, because it can afford to be: the probe answer is
+    // cached per content class (see archive.cpp), not taken per block, so
+    // the extra cost is about twelve seconds per class on this machine - a
+    // handful of classes in an archive, against pack times in the minutes.
+    // An estimate would have been three times cheaper and would have had to
+    // carry a constant nobody could re-derive later.
     size_t cb = 0;
     if (with_cm) {
-        try { cb = nvcm_run("pack", probe.data(), pn).size(); }
-        catch (...) { cb = 0; }          // nvcm failure only loses one candidate
+        try { cb = dv_run("pack", probe.data(), pn).size(); }
+        catch (...) { cb = 0; }          // a codec failure only loses one candidate
     }
     size_t gb = 0;
     if (with_gpu) {
@@ -512,9 +569,9 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // takes them for free.
     if ((double)best > pn * 0.998) return "ra";
     if ((double)best > pn * 0.98)  return "zstd3";
-    // nvcm is far more expensive than zstd; require a real margin on the
+    // DaVinci is far more expensive than zstd; require a real margin on the
     // sample before choosing it.
-    if (cb && (double)cb < cheap_ref * 0.98) return "nvcm";
+    if (cb && (double)cb < cheap_ref * 0.98) return "dvz";
     // nvlz needs a margin for the same reason.
     if (gb && (double)gb < cheap_ref * 0.98) return "nvlz";
     // Opaque yet compressible is ambiguous at sample scale: film and

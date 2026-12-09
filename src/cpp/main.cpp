@@ -32,6 +32,8 @@ int hzcm_pack(void);
 int hzcm_unpack(void);
 int hzjpg_pack(void);
 int hzjpg_unpack(void);
+int davinci_pack(void);
+int davinci_unpack(void);
 }
 
 namespace {
@@ -47,7 +49,7 @@ void help() {
 "\n"
 "flags for pack:\n"
 "  --mode M     fast | normal | small   (default small — the smallest archive)\n"
-"  --codec C    force zstd3|zstd19|zstd22|xz9e|hzcm|hzlz\n"
+"  --codec C    force zstd3|zstd19|zstd22|xz9e|hzcm|davinci|hzlz\n"
 "  --portable   restrict to ra/xz and no transforms: the archive can then be\n"
 "               unpacked by the stdlib Python tool (portable/hzpy.py) on\n"
 "               macOS and Windows\n"
@@ -110,6 +112,8 @@ int main(int argc, char **argv) {
         return is_sub(argv[2], "pack", "packa") ? hzcm_pack() : hzcm_unpack();
     if ((cmd == "hzjpg" || cmd == "nvjpg") && argc >= 3)
         return is_sub(argv[2], "pack", "packa") ? hzjpg_pack() : hzjpg_unpack();
+    if ((cmd == "davinci" || cmd == "dvz") && argc >= 3)
+        return is_sub(argv[2], "pack", "packa") ? davinci_pack() : davinci_unpack();
 
     if (cmd == "-h" || cmd == "--help") { help(); return 0; }
     if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.0 (c++)\n"); return 0; }

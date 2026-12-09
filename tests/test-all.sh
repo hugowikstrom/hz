@@ -42,6 +42,30 @@ then pass "nvcm: incompressible random data"; else fail "nvcm: incompressible ra
 if "$root/src/hzcm" pack < "$bits/empty" | "$root/src/hzcm" unpack | cmp -s - "$bits/empty"
 then pass "nvcm: empty stream"; else fail "nvcm: empty stream"; fi
 
+# DaVinci is tested through the hz binary's own verb, which is the entry
+# point hz actually uses - a standalone src/davinci would prove nothing
+# about the copy linked in here.  The last check is the one that matters for
+# the archive format: the scalar build inside hz must emit the same bytes as
+# an upstream build with -march, or an archive written on one machine stops
+# being readable on another.
+if "$root/src/hz" davinci pack < "$bits/text.txt" | "$root/src/hz" davinci unpack | cmp -s - "$bits/text.txt"
+then pass "dvz: text round trip"; else fail "dvz: text round trip"; fi
+
+if "$root/src/hz" davinci pack < "$bits/random.bin" | "$root/src/hz" davinci unpack | cmp -s - "$bits/random.bin"
+then pass "dvz: incompressible random data"; else fail "dvz: incompressible random data"; fi
+
+if "$root/src/hz" davinci pack < "$bits/empty" | "$root/src/hz" davinci unpack | cmp -s - "$bits/empty"
+then pass "dvz: empty stream"; else fail "dvz: empty stream"; fi
+
+if [ -x /home/hugo/davinci/src/davinci ]; then
+    head -c 2000000 "$bits/text.txt" > "$bits/dv2m"
+    "$root/src/hz" davinci pack < "$bits/dv2m" > "$bits/dv.hz"
+    /home/hugo/davinci/src/davinci -c "$bits/dv2m" > "$bits/dv.up"
+    if cmp -s "$bits/dv.hz" "$bits/dv.up"
+    then pass "dvz: hz's scalar build is byte-identical to upstream"
+    else fail "dvz: hz's build differs from upstream - the format has split"; fi
+fi
+
 jpg="$(find "$root/corpus/foto" -name '*.jpg' 2>/dev/null | head -1)"
 if [ -n "$jpg" ]; then
     if "$root/src/hzjpg" pack < "$jpg" | "$root/src/hzjpg" unpack | cmp -s - "$jpg"
