@@ -32,7 +32,7 @@ int hzcm_pack(void);
 int hzcm_unpack(void);
 int hzjpg_pack(void);
 int hzjpg_unpack(void);
-int davinci_pack(void);
+int davinci_pack(int level);
 int davinci_unpack(void);
 }
 
@@ -112,8 +112,12 @@ int main(int argc, char **argv) {
         return is_sub(argv[2], "pack", "packa") ? hzcm_pack() : hzcm_unpack();
     if ((cmd == "hzjpg" || cmd == "nvjpg") && argc >= 3)
         return is_sub(argv[2], "pack", "packa") ? hzjpg_pack() : hzjpg_unpack();
-    if ((cmd == "davinci" || cmd == "dvz") && argc >= 3)
-        return is_sub(argv[2], "pack", "packa") ? davinci_pack() : davinci_unpack();
+    if ((cmd == "davinci" || cmd == "dvz") && argc >= 3) {
+        if (!is_sub(argv[2], "pack", "packa")) return davinci_unpack();
+        // An optional level follows pack; unpack never takes one, because
+        // the level it must use is in the stream it is about to read.
+        return davinci_pack(argc >= 4 ? atoi(argv[3]) : 0);
+    }
 
     if (cmd == "-h" || cmd == "--help") { help(); return 0; }
     if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.0 (c++)\n"); return 0; }

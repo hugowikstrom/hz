@@ -282,21 +282,86 @@ MemoryGate nvcm_gate(std::max<u64>(free_memory() / 2, (u64)1200 << 20));
 
 // Both context-mixing codecs draw on the same budget, because they draw on
 // the same memory: running one of each at once costs as much as two of
-// either.  DaVinci asks for a little more - a 512 MiB table at the default
-// level against hzcm's ~550 MB total - and for enough slack that a worker
-// that cannot get its table fails cleanly instead of writing a short stream.
-Byte cm_run(const char *tool, const char *cmd, const u8 *d, size_t n, u64 table) {
-    const u64 need = table + 2 * (u64)n + (16ull << 20);
+// either.  The figures are each worker's real peak, not an estimate of the
+// table alone: MEASURED with wait4 on a 32 MiB shard at the default level,
+// DaVinci peaks at 618 MiB resident - a 512 MiB table plus the ring buffer,
+// the two match indexes and the input.  It was budgeted at 600, so four
+// workers over-committed the gate by 72 MiB on a machine already deep in
+// swap; 640 leaves the slack the comment always claimed, and a worker that
+// cannot get its table fails cleanly instead of writing a short stream.
+constexpr u64 HZCM_TABLE = 550ull << 20;
+
+// --- DaVinci's level ------------------------------------------------------
+// The level buys ratio with memory, and memory is what decides how many
+// workers fit through the gate at once, so it is a ratio-against-parallelism
+// trade.  It is set by how much input the worker gets, not by what the input
+// holds, and that is a correction of the first design.
+//
+// MEASURED on 32 MiB shards of six content types, against level 6:
+//
+//                       level 5    level 4
+//     archive, mixed    +0.03 %    +0.04 %
+//     logs              +0.17 %    +0.68 %
+//     x86 binary        +0.68 %    +1.61 %
+//     source code       +0.87 %    +2.14 %
+//     wikitext          +1.48 %    +3.31 %
+//     English prose     +1.71 %    +3.94 %
+//
+// A content classifier was the obvious reading of that table and it is the
+// wrong one: the cost is not monotone in any cheap statistic.  Logs have the
+// highest share of recurring 4-grams of all six (99.5 %) and the second
+// lowest cost, because their context set is tiny - 2 % distinct 4-grams -
+// and fits any table; the x86 binary has 76 % distinct and a low cost
+// because most of it is unpredictable either way.  Cost peaks in the middle,
+// where the table size really does decide how many live contexts survive,
+// and falls off at both ends.  A rule fitted to six points on a proxy with
+// no mechanism behind it would be wrong on the seventh kind of data.  A
+// sample probe cannot settle it either: 2 MB never fills even the small
+// table, so it would report no difference for everything.
+//
+// What the table does say, with no classification at all, is that level 5
+// costs at most 1.71 % on any content and halves a worker's footprint, so
+// twice as many workers fit through the gate.  And it has the mechanism the
+// classifier lacked: a 32 MiB shard cannot fill level 6's table in the first
+// place - one bucket per input byte would be 2 GiB, so it already runs at a
+// quarter of a bucket per byte, and level 5 makes that an eighth.
+//
+// MEASURED end to end, not extrapolated from one shard: the whole Silesia
+// tree packed and unpacked as an hz archive, --codec davinci -j 24, on a
+// 24-thread machine with 7.3 GiB free, round trip diffed both times.
+//
+//     shard level 6    39 861 886 B    pack 377.6 s    unpack 290.5 s
+//     shard level 5    40 171 012 B    pack 235.9 s    unpack 228.8 s
+//
+// +0.78 % for 1.60x the pack speed and 1.27x the unpack speed.  Against the
+// same corpus as one unsharded stream (39 243 502 B, 796.1 s, 804.3 s),
+// sharding at level 5 is +2.36 % for 3.37x and 3.51x.
+//
+// Unpack gains less than pack because it had less serial work to begin with
+// and was already running at 2.77x before the level changed.  Neither
+// direction reaches the worker count the gate would allow - 980 s of shard
+// work finishing in 236 s is 4.2 effective workers against a budget for 9 -
+// because classification, sorting, the probe and I/O are serial, and a
+// block's shards must all finish before the next phase starts.
+//
+// A single stream over a whole block is a different case and keeps level 6:
+// there the table has 192 MiB of input to earn its place against.
+constexpr int DV_LEVEL_MAX   = 6;   // one stream over a whole block
+constexpr int DV_SHARD_LEVEL = 5;   // one stream over a 32 MiB shard
+Byte cm_run(const char *tool, const char *cmd, const u8 *d, size_t n, u64 need,
+            int level = 0) {
     nvcm_gate.take(need);
     struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
     int exit_code = 0;
-    Byte out = run_self({tool, cmd}, d, n, &exit_code);
+    std::vector<std::string> arg{tool, cmd};
+    if (level > 0) arg.push_back(std::to_string(level));
+    Byte out = run_self(arg, d, n, &exit_code);
     if (exit_code != 0) throw Error(strf("%s %s: exit status %d", tool, cmd, exit_code));
     return out;
 }
 
 Byte nvcm_run(const char *cmd, const u8 *d, size_t n) {
-    return cm_run("hzcm", cmd, d, n, 550ull << 20);
+    return cm_run("hzcm", cmd, d, n, HZCM_TABLE + 2 * (u64)n + (16ull << 20));
 }
 
 // --- dvz: DaVinci -----------------------------------------------------------
@@ -304,8 +369,23 @@ Byte nvcm_run(const char *cmd, const u8 *d, size_t n) {
 // archive written with either stays readable and the two can be measured
 // against each other on the same blocks.  Same worker-process discipline:
 // the code is linked in, but a broken stream can only kill the worker.
+// What a DaVinci worker really takes, derived the way the codec derives it,
+// so the gate admits what will be used instead of a flat guess.  The table
+// is 64 bytes per bucket over 2^(17+level) buckets - 512 MiB at level 6 -
+// capped at one bucket per input byte, so a small block never reserves the
+// whole ladder.  On top sit the ring buffer, the two match indexes and the
+// input: MEASURED at 106 MiB for a 32 MiB shard, and twice the input plus
+// 48 MiB covers every level to within 6 MiB.
+u64 dv_need(int level, size_t n) {
+    const int lvl = (level >= 1 && level <= 9) ? level : DV_LEVEL_MAX;
+    int b = 12;
+    const int cap = 17 + lvl;
+    while (b < cap && ((u64)1 << b) < (u64)n) b++;
+    return (64ull << b) + 2 * (u64)n + (48ull << 20);
+}
+
 Byte dv_run(const char *cmd, const u8 *d, size_t n) {
-    return cm_run("davinci", cmd, d, n, 600ull << 20);
+    return cm_run("davinci", cmd, d, n, dv_need(DV_LEVEL_MAX, n));
 }
 
 // --- nvcm-p: nvcm in parallel shards ------------------------------------------
@@ -380,8 +460,11 @@ Byte shard_compress(const u8 *d, size_t n, int threads, const char *tool,
     shard_parallel(K, threads, [&](size_t i) {
         size_t off = i * NVCM_SHARD;
         size_t len = std::min(NVCM_SHARD, n - off);
+        const bool dv = strcmp(tool, "hzcm") != 0;
+        const int lvl = dv ? DV_SHARD_LEVEL : 0;
         shards[i] = cm_run(tool, "pack", d + off, len,
-                           strcmp(tool, "hzcm") == 0 ? 550ull << 20 : 600ull << 20);
+                           dv ? dv_need(lvl, len)
+                              : HZCM_TABLE + 2 * (u64)len + (16ull << 20), lvl);
     });
     Byte out;
     out.insert(out.end(), magic, magic + 6);
@@ -413,8 +496,25 @@ Byte shard_decompress(const u8 *d, size_t n, int threads, const char *tool,
     shard_parallel(K, threads, [&](size_t k) {
         size_t roff = k * NVCM_SHARD;
         size_t rlen = std::min<size_t>(NVCM_SHARD, raw_total - roff);
-        Byte piece = cm_run(tool, "unpack", d + coff[k], clen[k],
-                            strcmp(tool, "hzcm") == 0 ? 550ull << 20 : 600ull << 20);
+        // Unpack takes no level argument - it reads the level out of the
+        // shard's own header - but the gate still has to budget for what
+        // that worker will take, and budgeting for the worst case would
+        // give unpack half the workers pack had.  So read the level the
+        // same way the worker will: byte 7 of a DaVinci stream.  An
+        // unreadable or out-of-range byte falls back to the largest, and
+        // the worker is left to reject the stream and say why.
+        u64 need;
+        if (strcmp(tool, "hzcm") == 0) {
+            need = HZCM_TABLE + 2 * (u64)rlen + (16ull << 20);
+        } else {
+            int lvl = DV_LEVEL_MAX;
+            if (clen[k] > 7) {
+                const int h = d[coff[k] + 7];
+                if (h >= 1 && h <= 9) lvl = h;
+            }
+            need = dv_need(lvl, rlen);
+        }
+        Byte piece = cm_run(tool, "unpack", d + coff[k], clen[k], need);
         if (piece.size() != rlen) throw Error(strf("%s: shard has the wrong length", label));
         memcpy(out.data() + roff, piece.data(), rlen);
     });

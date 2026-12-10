@@ -195,7 +195,7 @@ answer: yes.
 | dedup | borg, restic, ZFS; chunking since LBFS (2001) | weaker — whole files, not chunks |
 | deflate back to raw + recipe | precomp, preflate, reflate | narrower — only streams zlib itself wrote |
 | lossless JPEG recoding | packJPG, Lepton (Dropbox 2016), brunsli → JPEG XL | **worse** — hZ −15.1 %, published −20 to −22 % |
-| context mixing (DaVinci, hzcm) | PAQ (Matt Mahoney), lpaq, zpaq, cmix | smaller model — paq8px beats DaVinci on enwik8, 15.8 vs 20.3 MB |
+| context mixing (DaVinci, hzcm) | PAQ (Matt Mahoney), lpaq, zpaq, cmix | smaller model — paq8px beats DaVinci on enwik8, 15.8 vs 19.8 MB |
 | content-aware filter choice | FreeArc, zpaq method strings | same thought; hZ probes the data instead of trusting the extension |
 
 What is original is the packaging — the parts in one format with one
@@ -217,8 +217,9 @@ prediction was made.
 hz has carried such a codec since the start — `hzcm`, eight models, 1.677
 bits/byte on Silesia. Since 2026-12-09 the automatic choice is **DaVinci**
 (`davinci`, frozen codec string `dvz`), its successor: 21 models, checksummed
-context rows, dual-rate counters, a two-layer integer mixer and an x86 call
-filter. On hz's own blocks:
+context rows, dual-rate counters, five mixers each selected by a different
+context, two match models with deliberately opposite key lengths, and an x86
+call filter. On hz's own blocks:
 
 | `hz pack` on | before | after | | pack time |
 |:--|--:|--:|--:|:--|
@@ -227,9 +228,9 @@ filter. On hz's own blocks:
 
 Whole archives in the default mode, no `--codec`, every one unpacked and
 compared against the source tree, and the old archives read back by the new
-binary. On the standard corpora the codec measures 1.517 bits/byte on
-Silesia (40 178 525 B, 18.9 % under `brotli -q 11`) against hzcm's 1.677,
-and 1.622 on enwik8 against 1.713.
+binary. On the standard corpora the codec measures 1.481 bits/byte on
+Silesia (39 243 502 B, 20.8 % under `brotli -q 11`) against hzcm's 1.677,
+and 1.587 on enwik8 (19 842 422 B) against 1.713.
 
 The pack time is the honest cost: roughly 3.7× for 8–12 % of the bytes. Mode
 `small` exists to be smallest and already pays for whole extra compressions
@@ -241,6 +242,51 @@ The price is ~0.3 MB/s per stream against hzcm's ~1, which is why only mode
 `small` uses it, only on blocks where it wins the probe, and in parallel
 shards above 64 MiB. hzcm stays in the binary: every archive ever written
 with it still unpacks, and `--codec hzcm` still forces it.
+
+### The shards run at level 5, because they cannot fill level 6
+
+DaVinci's level buys ratio with memory, and memory is what decides how many
+workers fit through the gate at once, so for a sharded block it is a
+ratio-against-parallelism trade. A 32 MiB shard cannot fill the default
+level's 512 MiB table — one bucket per input byte would be 2 GiB — so it
+already runs at a quarter of a bucket per byte, and level 5 makes that an
+eighth while halving what a worker reserves.
+
+Measured on 32 MiB shards of six content types, against level 6: mixed
+archive data +0.03 %, logs +0.17 %, an x86 binary +0.68 %, source +0.87 %,
+wikitext +1.48 %, English prose +1.71 %. The first design chose the level
+per content class from that table, which is the wrong reading of it: the
+cost is not monotone in any cheap statistic. Logs have the highest share of
+recurring 4-grams of all six and the second lowest cost, because their
+context set is too small for the table size to matter. Cost peaks in the
+middle and falls off at both ends, so no threshold captures it, and a sample
+probe cannot settle it either — 2 MB never fills even the small table.
+
+What the table says without any classification is that level 5 costs at most
+1.71 % anywhere, so the shards take it. End to end on the Silesia tree,
+`--codec davinci -j 24`, round trip diffed both times:
+
+| shard level | archive | pack | unpack |
+|:--|--:|--:|--:|
+| 6 | 39 861 886 | 377.6 s | 290.5 s |
+| **5** | **40 171 012** | **235.9 s** | **228.8 s** |
+
++0.78 % for 1.60× the pack speed and 1.27× the unpack speed; against one
+unsharded stream (39 243 502 B, 796.1 s, 804.3 s) it is +2.36 % for 3.37×
+and 3.51×. Unpack gains less because it had less serial work to begin with
+and was already at 2.77×. Neither direction reaches the worker count the
+gate allows — 980 s of shard work finishing in 236 s is 4.2 effective
+workers against a budget for 9 — because classification, sorting, the probe
+and I/O are serial, and a block's shards must all finish before the next
+phase starts.
+
+Nothing in the archive format changed for this. The level is written in
+every DaVinci stream header, so unpack reads it back and takes no argument
+of its own; an archive written at any level is readable by any build. What
+did change is the memory gate, which now derives a worker's footprint the
+way the codec derives it instead of guessing one figure — measured against
+`wait4`, the derivation is within 6 MiB on every level, and the flat guess
+it replaced was 18 MiB short of the truth.
 
 DaVinci lives in its own repository and is vendored into `src/davinci/`;
 its bitstream is a format constant of every archive that uses it, so that
