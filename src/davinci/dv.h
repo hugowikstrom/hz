@@ -42,9 +42,14 @@ typedef int64_t  I64;
  *   4   1  format version (DV_FORMAT)
  *   5   1  profile: 1 = context mixing.  Reserved so a future fast-decode
  *          profile can be added without invalidating old streams.
- *   6   1  model set: which frozen stack of models produced this stream.
- *          A decoder that does not know the id refuses the stream rather
- *          than guessing, because guessing cannot be bit-exact.
+ *   6   1  model set (DV_MODELSET): which frozen stack of models produced
+ *          this stream.  A decoder that does not know the id refuses the
+ *          stream rather than guessing, because guessing cannot be bit-exact.
+ *          It must be raised whenever the models, the mixers, the counters
+ *          or their order change, because all of those change the bits.
+ *          Set 1: 21 models, one mixer, one match model on 6 bytes.
+ *          Set 2: five mixers each selected by a different context, and two
+ *          match models keyed on 5 and 32 bytes (2026-12-10).
  *   7   1  level 1..9: scales memory and model count.
  *   8   1  log2 of the block size; 0 means one block for the whole input.
  *   9   1  filter id (0 = none)
@@ -66,6 +71,16 @@ typedef int64_t  I64;
 #define DV_MAGIC      "DVZ1"
 #define DV_FORMAT     1
 #define DV_PROFILE_CM 1
+/*
+ * The model set the models in this build produce.  It lived as a bare 1 in
+ * two places - the writer and the reader - and stayed 1 through a change
+ * that replaced one mixer with five and added a second match model, which
+ * is exactly the change the byte exists to announce.  A stream from set 1
+ * decoded by set 2 does not survive its CRC, so nothing was ever read back
+ * wrong, but it failed as "checksum mismatch" instead of saying which of
+ * the two builds it needed.  One constant, used by both sides.
+ */
+#define DV_MODELSET   2
 #define DV_HDR        24
 #define DV_BLKHDR     8
 

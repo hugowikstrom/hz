@@ -1,8 +1,8 @@
 DaVinci, vendored into hz so this repository builds on its own.
 
 Upstream:  /home/hugo/davinci  (GPL-2.0-only, same author)
-Commit:    72dc3db
-Vendored:  2026-12-09
+Commit:    d884845
+Vendored:  2026-12-10
 
 Do not edit these files here.  Change them upstream, re-run the upstream
 test suite, and copy them over again: the bitstream is a format constant of

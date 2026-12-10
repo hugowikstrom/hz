@@ -129,7 +129,7 @@ static int dv_compress(const U8 *in, size_t n, int level, DvBuf *out) {
     memcpy(hdr, DV_MAGIC, 4);
     hdr[4] = DV_FORMAT;
     hdr[5] = DV_PROFILE_CM;
-    hdr[6] = 1;                      /* model set */
+    hdr[6] = DV_MODELSET;
     hdr[7] = (U8)level;
     hdr[8] = 0;                      /* one block for the whole input */
     hdr[9] = (U8)filter;
@@ -164,7 +164,7 @@ static const char *dv_decompress(const U8 *in, size_t n, DvBuf *out, U32 *crc_ou
     if (n < DV_HDR || memcmp(in, DV_MAGIC, 4) != 0) return "not a DaVinci stream";
     if (in[4] != DV_FORMAT) return "unknown format version";
     if (in[5] != DV_PROFILE_CM) return "unknown profile";
-    if (in[6] != 1) return "unknown model set";
+    if (in[6] != DV_MODELSET) return "unknown model set";
     int level = in[7];
     if (level < 1 || level > 9) return "bad level";
     int filter = in[9];
