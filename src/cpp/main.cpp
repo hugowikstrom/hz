@@ -34,6 +34,7 @@ int hzjpg_pack(void);
 int hzjpg_unpack(void);
 int davinci_pack(int level);
 int davinci_unpack(void);
+const char *davinci_isa_name(void);
 }
 
 namespace {
@@ -113,6 +114,13 @@ int main(int argc, char **argv) {
     if ((cmd == "hzjpg" || cmd == "nvjpg") && argc >= 3)
         return is_sub(argv[2], "pack", "packa") ? hzjpg_pack() : hzjpg_unpack();
     if ((cmd == "davinci" || cmd == "dvz") && argc >= 3) {
+        // Which of the two builds this machine reaches for. Printed rather
+        // than inferred from a stopwatch, and used by tests/isa-identical.sh
+        // to know whether there are two paths here to compare at all.
+        if (std::string(argv[2]) == "isa") {
+            printf("%s\n", davinci_isa_name());
+            return 0;
+        }
         if (!is_sub(argv[2], "pack", "packa")) return davinci_unpack();
         // An optional level follows pack; unpack never takes one, because
         // the level it must use is in the stream it is about to read.

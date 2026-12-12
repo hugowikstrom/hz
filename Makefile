@@ -45,12 +45,32 @@ src/cpp/cwrap_hzjpg.o: src/cpp/cwrap_hzjpg.c src/hzjpg.c
 	$(CC) $(CFLAGS) -c $< -o $@
 # -fwrapv and -fno-fast-math are not tuning here, they are the codec's
 # determinism: DaVinci's arithmetic must wrap the same way on every build or
-# an archive stops being readable by the next one.  No -march on purpose, so
-# the portable scalar path is what ships; see cwrap_davinci.c.
-src/cpp/cwrap_davinci.o: src/cpp/cwrap_davinci.c $(wildcard src/davinci/*)
-	$(CC) $(CFLAGS) -fwrapv -fno-fast-math -c $< -o $@
+# an archive stops being readable by the next one.
+#
+# The same source is compiled twice and the processor chooses at run time.
+# A release has to start on a baseline x86-64, so that build must exist; but
+# shipping only that build cost 1.66x for nothing, because the streams are
+# byte-identical at every vector width (the four-build measurement is in
+# cwrap_davinci.c). DV_ISA suffixes the symbols, davinci_isa.c dispatches.
+#
+# The v3 object is built only where the compiler can both target it and
+# test for it at run time, which is a single question: the builtin exists
+# on x86 only. Everywhere else hz keeps exactly the build it had before.
+DVFLAGS = -fwrapv -fno-fast-math
+DV_HAVE_V3 := $(shell printf 'int main(void){__builtin_cpu_init();return __builtin_cpu_supports("x86-64-v3");}' \
+                | $(CC) -march=x86-64-v3 -x c - -o /dev/null 2>/dev/null && echo yes)
 
-src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o src/cpp/cwrap_davinci.o
+src/cpp/cwrap_davinci_base.o: src/cpp/cwrap_davinci.c $(wildcard src/davinci/*)
+	$(CC) $(CFLAGS) $(DVFLAGS) -DDV_ISA=base -c $< -o $@
+src/cpp/cwrap_davinci_v3.o: src/cpp/cwrap_davinci.c $(wildcard src/davinci/*)
+	$(CC) $(CFLAGS) $(DVFLAGS) -march=x86-64-v3 -DDV_ISA=v3 -c $< -o $@
+src/cpp/davinci_isa.o: src/cpp/davinci_isa.c
+	$(CC) $(CFLAGS) $(if $(DV_HAVE_V3),-DDV_HAVE_V3=1,) -c $< -o $@
+
+DVOBJ = src/cpp/cwrap_davinci_base.o src/cpp/davinci_isa.o \
+        $(if $(DV_HAVE_V3),src/cpp/cwrap_davinci_v3.o,)
+
+src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o $(DVOBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lzstd -llzma -lz -lpthread
 
 src/hzjpg: src/hzjpg.c
@@ -81,6 +101,7 @@ test: src/hzjpg src/hzcm
 	 else echo "corpus/foto absent — jpeg check skipped"; fi
 	@if [ -x src/hzgpu ]; then ./src/hzgpu prov --tyst && echo "hzgpu: tests passed"; \
 	 else echo "hzgpu not built (make gpu) — gpu tests skipped"; fi
+	@./tests/isa-identical.sh
 
 # The installation puts the three tools and their man pages under PREFIX.
 PREFIX ?= /usr/local
