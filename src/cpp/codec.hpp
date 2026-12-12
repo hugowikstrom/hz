@@ -40,4 +40,11 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
 
 constexpr size_t PROBE_BYTES = 4u << 20;
 
+// The shard the parallel containers (nvcm-p, dvz-p) cut a block into. It
+// lives here rather than in codec.cpp because archive.cpp decides whether a
+// block is worth cutting, and that decision has to be made out of the same
+// number the cut is made with. It used to be made out of a second copy of
+// it, and the copy was wrong: see the threshold in archive.cpp.
+constexpr size_t SHARD_BYTES = 32u << 20;
+
 }  // namespace hz
