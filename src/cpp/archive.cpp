@@ -664,14 +664,24 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             cod = xz_variant(b.raw.data(), b.raw.size());
         // nvcm is single-threaded per stream, which made it the whole price
         // of mode `small` on text in both directions. Blocks holding at
-        // least two 32 MiB shards are upgraded to nvcm-p: the same model in
+        // least two shards are upgraded to nvcm-p: the same model in
         // parallel independent shards (codec.cpp has the measured
         // trade-off: +1.88 % on enwik8 for 3-4x pack and unpack). A forced
         // --codec nvcm is left alone — the forced name is the single-stream
         // minimum and stays what it says.
-        if (cod == "nvcm" && o.codec.empty() && b.raw.size() >= (64u << 20))
+        //
+        // "At least two shards" is what this always claimed and is now what
+        // it does. The test was >= 64 MiB, which is two FULL shards, so
+        // every block between 32 and 64 MiB was cut into two shards' worth
+        // of work and then run as one stream anyway, on one core, while the
+        // machine had eleven idle. MEASURED on corpus/kod (55 MiB, one
+        // block): 225.9 s -> 133.4 s, for +1.95 % size. The size is the
+        // honest half of the trade — a second shard starts from a cold
+        // model — and it is the same trade the >= 64 MiB blocks have been
+        // making since 2026-11-19.
+        if (cod == "nvcm" && o.codec.empty() && b.raw.size() > SHARD_BYTES)
             cod = "nvcm-p";
-        if (cod == "dvz" && b.raw.size() >= (64u << 20))
+        if (cod == "dvz" && b.raw.size() > SHARD_BYTES)
             cod = "dvz-p";
         if (cod == "opak-eskalera") {
             // Two questions, and the first one must be cheap.

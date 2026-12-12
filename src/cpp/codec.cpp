@@ -411,7 +411,7 @@ Byte dv_run(const char *cmd, const u8 *d, size_t n) {
 // the header alone. The codec name "nvcm-p" is a format string: archives
 // using it need an nvz from 2026-11-19 or later (or any version, if the
 // block was small enough to stay plain "nvcm").
-constexpr size_t NVCM_SHARD = 32u << 20;
+constexpr size_t NVCM_SHARD = SHARD_BYTES;
 constexpr char NVCMP_MAGIC[6] = {'N','V','C','M','P','1'};
 // DaVinci's own container.  Same layout, different magic, because the shards
 // inside are a different bitstream and a reader must not be able to mistake
