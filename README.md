@@ -295,6 +295,29 @@ scalar path is what ships, and the test suite checks that those bytes are
 identical to an upstream build with AVX-512 — otherwise an archive written
 on one machine would stop being readable on another.
 
+### Argus: DaVinci with a parser, where the data has structure
+
+Since 2026-12-13 a block DaVinci has won gets one more question. **Argus**
+(`argus`, frozen codec string `agz`; `argus-p` in shards) is DaVinci's model
+stack with a tolerant parser for JSON, XML, line formats and CSV beside it,
+telling the models which key, depth and column each byte belongs to. Where it
+finds no structure it writes DaVinci's bytes, so it is asked only when
+DaVinci has already won, and taken only when it is 2 % smaller on the sample.
+
+| | DaVinci | Argus | | pack time |
+|---|---:|---:|---:|---|
+| 125 structured files it never saw, one by one | 455 085 | 425 657 | −6.5 % | 1.4–1.5× |
+| the same files as an hz archive | 318 807 | 301 248 | −5.5 % | 30 → 60 s |
+| `corpus/kod`, 58 MB of source code | 6 884 591 | 6 587 175 | −4.3 % | 162 → 254 s |
+| `corpus/silesia`, 212 MB | 40 171 012 | 39 898 459 | −0.7 % | 176 → 264 s |
+
+Every archive was unpacked and compared with its tree. The last row is the
+honest one about cost: half as long again for 0.7 %. `HZ_NO_ARGUS=1` keeps
+DaVinci, and `--codec davinci` forces it. Argus lives in its own repository
+and is vendored into `src/argus/`, built twice and dispatched on the
+processor exactly as DaVinci is; `tests/test-all.sh` checks that hz's build
+writes upstream's bytes.
+
 ---
 
 ## The modes
@@ -645,6 +668,7 @@ src/cpp/tree.cpp       classification and the tree walk
 src/cpp/worker.cpp     fork/exec workers (the three traps are commented)
 src/hzcm.c             the first context mixer (also a standalone binary)
 src/davinci/           DaVinci, vendored from its own repository
+src/argus/             Argus, vendored from its own repository
 src/hzjpg.c            the JPEG recoder (also a standalone binary)
 src/hzgpu.c            the Vulkan measurement instrument
 portable/hzpy.py       the stdlib-Python portable implementation

@@ -1,0 +1,23 @@
+Hugo Wikström <proj@nattviken.com>
+
+Argus is built from two earlier works by the same author.
+
+The model stack - the arithmetic coder, the logistic transform, the adaptive
+counters, the shared context table, the mixers, the twenty-one direct models, the
+two match models, the E8E9 filter and the command line - is carried over from
+DaVinci, which is GPL-2.0-or-later.  DaVinci in turn carried its coder,
+transform and counters over from hyperZip's hzcm (GPL-2.0-only in hz,
+licensed GPL-2.0-or-later by the author in DaVinci).
+
+The tolerant parsers for JSON, XML and line formats, and the column
+predictor, are carried over from Aurgus (hZqr, research/E26-smart-pack/
+src/sp.c).  That file is tagged GPL-3.0-or-later in hZqr.
+
+Everything in this repository is offered under GPL-2.0-or-later.  For the
+DaVinci parts that is the licence they already had.  For the Aurgus parts it
+is a relicensing from GPL-3.0-or-later to GPL-2.0-or-later by the author, who
+holds all of the copyright in both works: he approved it on 2026-12-13 as
+part of the plan under which Argus was built, and the Aurgus library in hZqr
+(codecs/aurgus/aurgus.c and aurgus.h) carries the same GPL-2.0-or-later tag.
+The research file sp.c in hZqr keeps its GPL-3.0-or-later tag; what is here
+is licensed separately.

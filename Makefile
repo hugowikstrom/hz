@@ -70,7 +70,20 @@ src/cpp/davinci_isa.o: src/cpp/davinci_isa.c
 DVOBJ = src/cpp/cwrap_davinci_base.o src/cpp/davinci_isa.o \
         $(if $(DV_HAVE_V3),src/cpp/cwrap_davinci_v3.o,)
 
-src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o $(DVOBJ)
+# Argus: DaVinci's models plus a parser for structured text. Vendored and
+# built exactly as DaVinci is - twice, the processor chooses - and under the
+# same determinism flags, because it is the same arithmetic.
+src/cpp/cwrap_argus_base.o: src/cpp/cwrap_argus.c $(wildcard src/argus/*)
+	$(CC) $(CFLAGS) $(DVFLAGS) -DAG_ISA=base -c $< -o $@
+src/cpp/cwrap_argus_v3.o: src/cpp/cwrap_argus.c $(wildcard src/argus/*)
+	$(CC) $(CFLAGS) $(DVFLAGS) -march=x86-64-v3 -DAG_ISA=v3 -c $< -o $@
+src/cpp/argus_isa.o: src/cpp/argus_isa.c
+	$(CC) $(CFLAGS) $(if $(DV_HAVE_V3),-DDV_HAVE_V3=1,) -c $< -o $@
+
+AGOBJ = src/cpp/cwrap_argus_base.o src/cpp/argus_isa.o \
+        $(if $(DV_HAVE_V3),src/cpp/cwrap_argus_v3.o,)
+
+src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o $(DVOBJ) $(AGOBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lzstd -llzma -lz -lpthread
 
 src/hzjpg: src/hzjpg.c

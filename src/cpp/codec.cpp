@@ -388,6 +388,18 @@ Byte dv_run(const char *cmd, const u8 *d, size_t n) {
     return cm_run("davinci", cmd, d, n, dv_need(DV_LEVEL_MAX, n));
 }
 
+// --- agz: Argus -------------------------------------------------------------
+// DaVinci's model stack with a parser beside it for JSON, XML, line formats
+// and tables.  The same worker discipline and the same table ladder; the
+// parser's own state is small.  MEASURED upstream at level 6: 296 -> 315 MiB
+// on a 2.3 MB XML file, 568 -> 595 MiB on 10 MB of prose, so DaVinci's
+// figure plus 32 MiB covers it.
+u64 ag_need(int level, size_t n) { return dv_need(level, n) + (32ull << 20); }
+
+Byte ag_run(const char *cmd, const u8 *d, size_t n) {
+    return cm_run("argus", cmd, d, n, ag_need(DV_LEVEL_MAX, n));
+}
+
 // --- nvcm-p: nvcm in parallel shards ------------------------------------------
 // nvcm is single-threaded per stream, which is the whole cost of mode
 // `small` on text: 23 cores idle while one grinds at ~1 MB/s, in both
@@ -417,6 +429,10 @@ constexpr char NVCMP_MAGIC[6] = {'N','V','C','M','P','1'};
 // inside are a different bitstream and a reader must not be able to mistake
 // one for the other.
 constexpr char DVZP_MAGIC[6] = {'D','V','Z','P','1'};
+// And Argus's.  A shard boundary falls wherever 32 MiB falls, usually in the
+// middle of a document; the parser is tolerant by construction, so a shard
+// that starts mid-record costs it context for a few bytes and nothing else.
+constexpr char AGZP_MAGIC[6] = {'A','G','Z','P','1'};
 
 // The shard pool honors the caller's job budget. It used to ask the
 // hardware directly and ignore -j entirely, so `hz pack -j 1` on text
@@ -461,9 +477,11 @@ Byte shard_compress(const u8 *d, size_t n, int threads, const char *tool,
         size_t off = i * NVCM_SHARD;
         size_t len = std::min(NVCM_SHARD, n - off);
         const bool dv = strcmp(tool, "hzcm") != 0;
+        const bool ag = strcmp(tool, "argus") == 0;
         const int lvl = dv ? DV_SHARD_LEVEL : 0;
         shards[i] = cm_run(tool, "pack", d + off, len,
-                           dv ? dv_need(lvl, len)
+                           ag ? ag_need(lvl, len)
+                           : dv ? dv_need(lvl, len)
                               : HZCM_TABLE + 2 * (u64)len + (16ull << 20), lvl);
     });
     Byte out;
@@ -512,7 +530,8 @@ Byte shard_decompress(const u8 *d, size_t n, int threads, const char *tool,
                 const int h = d[coff[k] + 7];
                 if (h >= 1 && h <= 9) lvl = h;
             }
-            need = dv_need(lvl, rlen);
+            // Argus keeps its level in the same byte.
+            need = strcmp(tool, "argus") == 0 ? ag_need(lvl, rlen) : dv_need(lvl, rlen);
         }
         Byte piece = cm_run(tool, "unpack", d + coff[k], clen[k], need);
         if (piece.size() != rlen) throw Error(strf("%s: shard has the wrong length", label));
@@ -533,6 +552,12 @@ Byte dvzp_compress(const u8 *d, size_t n, int threads) {
 Byte dvzp_decompress(const u8 *d, size_t n, int threads) {
     return shard_decompress(d, n, threads, "davinci", DVZP_MAGIC, "dvz-p");
 }
+Byte agzp_compress(const u8 *d, size_t n, int threads) {
+    return shard_compress(d, n, threads, "argus", AGZP_MAGIC);
+}
+Byte agzp_decompress(const u8 *d, size_t n, int threads) {
+    return shard_decompress(d, n, threads, "argus", AGZP_MAGIC, "agz-p");
+}
 
 }  // namespace
 
@@ -545,6 +570,8 @@ Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
     if (codec == "nvcm-p") return nvcmp_compress(d, n, threads);
     if (codec == "dvz")   return dv_run("pack", d, n);
     if (codec == "dvz-p") return dvzp_compress(d, n, threads);
+    if (codec == "agz")   return ag_run("pack", d, n);
+    if (codec == "agz-p") return agzp_compress(d, n, threads);
     if (codec == "nvlz") {
         // The GPU codec lives in hzgpu — a separate program, because the
         // Vulkan dependency must not get into nvz. A measurement
@@ -567,6 +594,8 @@ Byte decompress(const std::string &codec, const u8 *d, size_t n, u64 raw_len,
     if (codec == "nvcm-p") return nvcmp_decompress(d, n, threads);
     if (codec == "dvz")   return dv_run("unpack", d, n);
     if (codec == "dvz-p") return dvzp_decompress(d, n, threads);
+    if (codec == "agz")   return ag_run("unpack", d, n);
+    if (codec == "agz-p") return agzp_decompress(d, n, threads);
     if (codec == "nvlz") {
         int exit_code = 0;
         Byte out = run_program(sibling_binary("hzgpu"), {"unpack", "--quiet"}, d, n, &exit_code);
@@ -671,7 +700,38 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     if ((double)best > pn * 0.98)  return "zstd3";
     // DaVinci is far more expensive than zstd; require a real margin on the
     // sample before choosing it.
-    if (cb && (double)cb < cheap_ref * 0.98) return "dvz";
+    if (cb && (double)cb < cheap_ref * 0.98) {
+        // DaVinci has won the block.  Argus is DaVinci plus a parser, costs
+        // 1.4-1.5x its time, and writes the same bytes where it finds no
+        // structure - so it is asked only now, and taken only where the
+        // sample says the parser earns that time: 2 % under DaVinci.
+        // MEASURED upstream on 125 structured files it never saw: -6.47 %;
+        // on Silesia's seven binary files: 0 bytes of difference, which is
+        // the case this margin sends back to DaVinci.  HZ_NO_ARGUS=1 takes
+        // the question away, for comparing the two on a whole archive.
+        //
+        // MEASURED that way, same binary, -j 8, every archive unpacked and
+        // compared (2026-12-13; times from a shared machine):
+        //
+        //   tree                          dvz          agz          pack s
+        //   125 structured files, 3.7 MB    318 807      301 248  -5.5 %   30 -> 60
+        //   corpus/kod, 58 MB             6 884 591    6 587 175  -4.3 %  162 -> 254
+        //   corpus/silesia, 212 MB       40 171 012   39 898 459  -0.7 %  176 -> 264
+        //
+        // The last row is the one to argue with: half as long again for
+        // 0.7 %, because one of Silesia's two blocks is text enough to pass
+        // the 2 % test on its sample and the other half of the block is not
+        // structured at all.  Mode `small` promises the smallest archive and
+        // gets it; anyone who would rather have the time sets HZ_NO_ARGUS.
+        const char *off = getenv("HZ_NO_ARGUS");
+        if (!(off && *off && *off != '0')) {
+            size_t ab = 0;
+            try { ab = ag_run("pack", probe.data(), pn).size(); }
+            catch (...) { ab = 0; }
+            if (ab && (double)ab < cb * 0.98) return "agz";
+        }
+        return "dvz";
+    }
     // nvlz needs a margin for the same reason.
     if (gb && (double)gb < cheap_ref * 0.98) return "nvlz";
     // Opaque yet compressible is ambiguous at sample scale: film and
