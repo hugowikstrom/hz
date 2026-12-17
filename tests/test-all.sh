@@ -98,6 +98,23 @@ HZ_NO_AVX2=1 "$root/src/hz" argus pack < "$bits/rows.xml" > "$bits/ag.base"
 if cmp -s "$bits/ag.base" "$bits/ag.v3"
 then pass "agz: the baseline and the vector build emit the same bytes"
 else fail "agz: the two builds differ - the format has split"; fi
+
+# The ladder.  hzcm, DaVinci and Argus are rungs of one table (CM_LADDER in
+# codec.cpp), and the probe climbs it: a rung is taken only where it is 2 %
+# under the one below.  Which content wins which rung is a measurement and
+# not a promise, so what is checked here is the contract the table makes -
+# every rung is reachable by name, and every rung restores.  A row added to
+# that table without a working unpack path would pass every other test in
+# this file and lose data.
+mkdir -p "$bits/stege" && cp "$bits/rows.json" "$bits/rows.xml" "$bits/stege/"
+for c in hzcm davinci argus; do
+    rm -rf "$bits/stege-$c.hz" "$bits/stege-$c.ut"
+    if "$root/src/hz" pack "$bits/stege" "$bits/stege-$c.hz" --codec "$c" -q \
+       && "$root/src/hz" unpack "$bits/stege-$c.hz" "$bits/stege-$c.ut" -q \
+       && diff -rq --no-dereference "$bits/stege" "$bits/stege-$c.ut/stege" > /dev/null
+    then pass "ladder rung $c: forced, packed and restored bit for bit"
+    else fail "ladder rung $c: not reachable or does not restore"; fi
+done
 if [ -x /home/hugo/argus/src/argus ]; then
     /home/hugo/argus/src/argus pack < "$bits/rows.xml" > "$bits/ag.up"
     if cmp -s "$bits/ag.v3" "$bits/ag.up"

@@ -360,8 +360,13 @@ Byte cm_run(const char *tool, const char *cmd, const u8 *d, size_t n, u64 need,
     return out;
 }
 
+// hzcm's table is a fixed 550 MiB whatever the input, so its budget takes
+// the same shape as DaVinci's without the level ladder: the table, twice the
+// input, and room for the worker itself.
+u64 nv_need(int, size_t n) { return HZCM_TABLE + 2 * (u64)n + (16ull << 20); }
+
 Byte nvcm_run(const char *cmd, const u8 *d, size_t n) {
-    return cm_run("hzcm", cmd, d, n, HZCM_TABLE + 2 * (u64)n + (16ull << 20));
+    return cm_run("hzcm", cmd, d, n, nv_need(0, n));
 }
 
 // --- dvz: DaVinci -----------------------------------------------------------
@@ -398,6 +403,56 @@ u64 ag_need(int level, size_t n) { return dv_need(level, n) + (32ull << 20); }
 
 Byte ag_run(const char *cmd, const u8 *d, size_t n) {
     return cm_run("argus", cmd, d, n, ag_need(DV_LEVEL_MAX, n));
+}
+
+// --- the context-mixing ladder ----------------------------------------------
+// The three context mixers in one table, cheapest first, because they are
+// not alternatives but RUNGS: each costs more than the one below it and is
+// taken only where it is smaller by a real margin.  hzcm came first and
+// stays; DaVinci and Argus were added above it, and whatever comes next is
+// another row here rather than another branch in the probe.
+//
+// What a row holds: the frozen register string, the worker verb this binary
+// answers to, the memory the gate must admit, and the margin the rung must
+// beat the rung below it by.  An entry whose `off` names a set environment
+// variable is skipped, which is how a rung can be taken out of the question
+// for a measurement without rebuilding.
+//
+// The margin is 2 % on every rung, which is not a coincidence but the same
+// judgement three times: a model that needs more time and more memory has
+// to pay for it in bytes, and two percent of a block is the point where it
+// does.  The same figure gates the whole ladder against zstd and xz below
+// it (see choose_codec).
+struct CmRung {
+    const char *codec;                  // register string - a format constant
+    const char *tool;                   // `hz <tool> pack|unpack`
+    u64 (*need)(int level, size_t n);   // what the memory gate must admit
+    const char *off;                    // env var that removes the rung, or null
+};
+
+const CmRung CM_LADDER[] = {
+    {"nvcm", "hzcm",    nv_need, nullptr},
+    {"dvz",  "davinci", dv_need, nullptr},
+    {"agz",  "argus",   ag_need, "HZ_NO_ARGUS"},
+};
+constexpr size_t CM_RUNGS = sizeof CM_LADDER / sizeof *CM_LADDER;
+constexpr double CM_MARGIN = 0.98;      // a rung must be 2 % under the one below
+
+bool rung_enabled(const CmRung &r) {
+    if (!r.off) return true;
+    const char *v = getenv(r.off);
+    return !(v && *v && *v != '0');
+}
+
+// Compress a probe sample with one rung.  A codec failure loses that
+// candidate and nothing else: it returns 0 and the ladder carries on
+// without it, which is why a broken worker cannot fail a pack.
+size_t rung_probe(const CmRung &r, const u8 *d, size_t n) {
+    try {
+        return cm_run(r.tool, "pack", d, n, r.need(DV_LEVEL_MAX, n)).size();
+    } catch (...) {
+        return 0;
+    }
 }
 
 // --- nvcm-p: nvcm in parallel shards ------------------------------------------
@@ -654,28 +709,47 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // blocks) zstd stands in; spelled out because `std::min(zb, xb)` with
     // xb == 0 silently made the threshold unbeatable.
     const size_t cheap_ref = xb ? std::min(zb, xb) : zb;
-    // The context-mixing candidate is DaVinci, measured on hz's own blocks
-    // against the hzcm it replaces:
+    // The context-mixing candidates are the rungs of CM_LADDER.  DaVinci is
+    // the dearest of the two that are probed and is measured well under the
+    // hzcm it was added above:
     //
     //     corpus kod   58 196 050 B   hzcm 7 582 604 -> dvz 6 977 715   -8.0 %
     //     corpus logg 238 699 136 B   hzcm 10 365 874 -> dvz 9 311 997  -10.2 %
     //
     // and on the standard corpora, -9.6 % on Silesia and -5.3 % on enwik8.
-    // It wins everywhere measured, so hzcm is no longer a candidate; it is
-    // kept for reading older archives and for --codec hzcm.
+    // Winning everywhere measured is not the same as being worth its time
+    // everywhere, which is why hzcm is still asked: an archive is a mixture
+    // of content, and a block where the dearer model gains almost nothing is
+    // a block the cheaper model should keep.
     //
-    // The probe is run with DaVinci itself rather than with cheap hzcm and
+    // The probe is run with the real codecs rather than with a cheap one and
     // a scaling factor, because it can afford to be: the probe answer is
     // cached per content class (see archive.cpp), not taken per block, so
     // the extra cost is about twelve seconds per class on this machine - a
     // handful of classes in an archive, against pack times in the minutes.
-    // An estimate would have been three times cheaper and would have had to
-    // carry a constant nobody could re-derive later.
+    // An estimate would have been cheaper and would have had to carry a
+    // constant nobody could re-derive later.
+    //
+    // Both of the two lower rungs are probed, hzcm as well as DaVinci.  A
+    // ladder that only asked the dearest model would make hzcm a formality
+    // reachable through --codec and nothing else; asking both is what lets
+    // the margin below send a block back down to the cheaper model.  Argus
+    // is NOT probed here: it writes DaVinci's bytes wherever it finds no
+    // structure, so there is nothing to learn from it until DaVinci has
+    // won, and it is asked one rung further down in the code.
+    size_t rung_bytes[CM_RUNGS] = {0};
+    if (with_cm)
+        for (size_t i = 0; i + 1 < CM_RUNGS; i++)
+            if (rung_enabled(CM_LADDER[i]))
+                rung_bytes[i] = rung_probe(CM_LADDER[i], probe.data(), pn);
+    // What the ladder achieved at all, for the gate against zstd and xz. It
+    // is the BEST of the rungs and not hzcm's own figure: DaVinci is
+    // measured 8-10 % under hzcm, so a block where only DaVinci clears the
+    // threshold is a real case, and chaining the gates would have thrown it
+    // away before DaVinci was ever consulted.
     size_t cb = 0;
-    if (with_cm) {
-        try { cb = dv_run("pack", probe.data(), pn).size(); }
-        catch (...) { cb = 0; }          // a codec failure only loses one candidate
-    }
+    for (size_t i = 0; i + 1 < CM_RUNGS; i++)
+        if (rung_bytes[i] && (!cb || rung_bytes[i] < cb)) cb = rung_bytes[i];
     size_t gb = 0;
     if (with_gpu) {
         int exit_code = 0;
@@ -698,12 +772,27 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // takes them for free.
     if ((double)best > pn * 0.998) return "ra";
     if ((double)best > pn * 0.98)  return "zstd3";
-    // DaVinci is far more expensive than zstd; require a real margin on the
-    // sample before choosing it.
-    if (cb && (double)cb < cheap_ref * 0.98) {
-        // DaVinci has won the block.  Argus is DaVinci plus a parser, costs
-        // 1.4-1.5x its time, and writes the same bytes where it finds no
-        // structure - so it is asked only now, and taken only where the
+    // Every context mixer is far more expensive than zstd; require a real
+    // margin on the sample before any of them is chosen at all.
+    if (cb && (double)cb < cheap_ref * CM_MARGIN) {
+        // The ladder has won the block; now which rung.  Climb from the
+        // cheapest, and step up only where the dearer model is 2 % under the
+        // one held - so hzcm keeps a block DaVinci barely improves, and
+        // DaVinci keeps a block Argus barely improves. A rung that failed to
+        // produce a stream is 0 and is simply not climbed to.
+        size_t held = 0;
+        const CmRung *chosen = nullptr;
+        for (size_t i = 0; i + 1 < CM_RUNGS; i++) {
+            if (!rung_bytes[i]) continue;
+            if (!chosen || (double)rung_bytes[i] < (double)held * CM_MARGIN) {
+                held = rung_bytes[i];
+                chosen = &CM_LADDER[i];
+            }
+        }
+        // The top rung is asked last and only if DaVinci below it was taken.
+        // Argus is DaVinci plus a parser, costs 1.4-1.5x its time, and writes
+        // the same bytes where it finds no structure - so there is nothing to
+        // learn from probing it earlier, and it is taken only where the
         // sample says the parser earns that time: 2 % under DaVinci.
         // MEASURED upstream on 125 structured files it never saw: -6.47 %;
         // on Silesia's seven binary files: 0 bytes of difference, which is
@@ -723,14 +812,12 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         // the 2 % test on its sample and the other half of the block is not
         // structured at all.  Mode `small` promises the smallest archive and
         // gets it; anyone who would rather have the time sets HZ_NO_ARGUS.
-        const char *off = getenv("HZ_NO_ARGUS");
-        if (!(off && *off && *off != '0')) {
-            size_t ab = 0;
-            try { ab = ag_run("pack", probe.data(), pn).size(); }
-            catch (...) { ab = 0; }
-            if (ab && (double)ab < cb * 0.98) return "agz";
+        const CmRung &top = CM_LADDER[CM_RUNGS - 1];
+        if (chosen && strcmp(chosen->codec, "dvz") == 0 && rung_enabled(top)) {
+            size_t ab = rung_probe(top, probe.data(), pn);
+            if (ab && (double)ab < (double)held * CM_MARGIN) return top.codec;
         }
-        return "dvz";
+        if (chosen) return chosen->codec;
     }
     // nvlz needs a margin for the same reason.
     if (gb && (double)gb < cheap_ref * 0.98) return "nvlz";

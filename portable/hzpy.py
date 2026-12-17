@@ -24,13 +24,14 @@ WHAT IT GUARANTEES, exactly:
     restriction and unpack here bit for bit.
   * Any other hz archive is read as far as its codecs allow: ra and xz
     blocks always; zstd blocks if the optional `zstandard` pip package is
-    installed. hzcm/hzlz blocks (register strings "nvcm"/"nvlz") and
-    PNG/JPEG-transformed objects are refused with a message that says
-    exactly what to do (repack with --portable) — never answered with
-    wrong data.
+    installed. Context-mixed and GPU blocks (register strings "nvcm" for
+    hzcm, "dvz" for DaVinci, "agz" for Argus, each also in a "-p" sharded
+    form, and "nvlz") and PNG/JPEG-transformed objects are refused with a
+    message that says exactly what to do (repack with --portable) — never
+    answered with wrong data.
 
 WHAT IT DOES NOT DO: the content-aware transforms (PNG recipes depend on
-the deflate engine, nvjpg is C), the zstd codecs, the context mixer, and
+the deflate engine, nvjpg is C), the zstd codecs, the three context mixers, and
 the gzip-style surface. This is the rowing boat, not the ship — but it
 floats everywhere.
 
@@ -122,7 +123,18 @@ def decompress(codec, data):
                 "(`pip install zstandard`) or repack it on Linux with "
                 "`hz pack --portable`" % codec)
         return zstandard.ZstdDecompressor(max_window_size=1 << 31).decompress(data)
-    if codec in ("nvcm", "nvcm-p", "hz", "nvlz"):
+    # The context mixers and the GPU codec, by their frozen register strings.
+    # They are named one by one on purpose: falling through to "unknown
+    # codec" below would be a correct refusal with a useless explanation,
+    # and someone holding an archive this tool cannot read deserves to be
+    # told which codec wrote it and that the answer is a repack, not a bug.
+    # No decoder is coming for any of them - a context mixer is a tight loop
+    # over millions of bit predictions, which pure-stdlib Python cannot run
+    # at any useful speed, and that is exactly what --portable exists for.
+    if codec in ("nvcm", "nvcm-p",      # hzcm, the first context mixer
+                 "dvz", "dvz-p",        # DaVinci
+                 "agz", "agz-p",        # Argus: DaVinci's models plus a parser
+                 "hz", "nvlz"):         # pre-rename alias; the Vulkan codec
         raise NvzError(
             "this archive has a %s block, which only the Linux hz can "
             "decode; repack it there with `hz pack --portable`" % codec)
