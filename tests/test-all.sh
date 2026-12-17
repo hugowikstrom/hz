@@ -66,6 +66,57 @@ if [ -x /home/hugo/davinci/src/davinci ]; then
     else fail "dvz: hz's build differs from upstream - the format has split"; fi
 fi
 
+# Argus, through the hz binary's own verb for the same reason.  Structured
+# input is where it differs from DaVinci, so that is what is round-tripped;
+# on data with no structure it must fall back to DaVinci's bytes, and a
+# stream that only differs in its header is the proof that it did.
+python3 - "$bits" <<'PY'
+import json, random, sys
+random.seed(7)
+rows = [{"id": 4100 + i, "name": random.choice(["Dichtsatz", "Ventil", "Pumpe", "Filter"]) + " %d/%d" % (50 + i % 9, 28 + i % 5),
+         "priceSek": 1240 + 35 * (i % 17), "inStock": i % 3 != 0, "tags": ["hydraulik", "ersatz"][: 1 + i % 2]} for i in range(4000)]
+open(sys.argv[1] + "/rows.json", "w").write(json.dumps({"items": rows}, indent=1))
+open(sys.argv[1] + "/rows.xml", "w").write("<items>\n" + "".join(
+    '  <item id="%d"><name>%s</name><price cur="SEK">%d</price></item>\n' % (r["id"], r["name"], r["priceSek"]) for r in rows) + "</items>\n")
+PY
+for f in rows.json rows.xml text.txt random.bin empty; do
+    if "$root/src/hz" argus pack < "$bits/$f" | "$root/src/hz" argus unpack | cmp -s - "$bits/$f"
+    then pass "agz: $f round trip"; else fail "agz: $f round trip"; fi
+done
+a=$("$root/src/hz" argus pack < "$bits/rows.json" | wc -c)
+d=$("$root/src/hz" davinci pack < "$bits/rows.json" | wc -c)
+if [ "$a" -lt "$d" ]
+then pass "agz: smaller than dvz on structured JSON ($a < $d)"
+else fail "agz: not smaller than dvz on structured JSON ($a vs $d)"; fi
+a=$("$root/src/hz" argus pack < "$bits/random.bin" | wc -c)
+d=$("$root/src/hz" davinci pack < "$bits/random.bin" | wc -c)
+if [ $((a - d)) -le 64 ] && [ $((d - a)) -le 64 ]
+then pass "agz: on data with no structure it is dvz plus a header ($a vs $d)"
+else fail "agz: differs from dvz on unstructured data ($a vs $d)"; fi
+HZ_NO_AVX2=1 "$root/src/hz" argus pack < "$bits/rows.xml" > "$bits/ag.base"
+"$root/src/hz" argus pack < "$bits/rows.xml" > "$bits/ag.v3"
+if cmp -s "$bits/ag.base" "$bits/ag.v3"
+then pass "agz: the baseline and the vector build emit the same bytes"
+else fail "agz: the two builds differ - the format has split"; fi
+if [ -x /home/hugo/argus/src/argus ]; then
+    /home/hugo/argus/src/argus pack < "$bits/rows.xml" > "$bits/ag.up"
+    if cmp -s "$bits/ag.v3" "$bits/ag.up"
+    then pass "agz: hz's build is byte-identical to upstream"
+    else fail "agz: hz's build differs from upstream - the format has split"; fi
+fi
+# A tree of structured files must choose agz by itself, and must unpack.
+mkdir -p "$bits/agtree" && cp "$bits/rows.json" "$bits/rows.xml" "$bits/agtree/"
+if "$root/src/hz" pack "$bits/agtree" "$bits/agtree.hz" -q && "$root/src/hz" list "$bits/agtree.hz" | grep -q argus
+then pass "agz: chosen for a tree of structured files"
+else fail "agz: not chosen for a tree of structured files"; fi
+rm -rf "$bits/agout"
+if "$root/src/hz" unpack "$bits/agtree.hz" "$bits/agout" -q && diff -r "$bits/agtree" "$bits/agout/agtree" >/dev/null 2>&1
+then pass "agz: the archive unpacks to the same tree"
+else fail "agz: the archive does not unpack to the same tree"; fi
+if HZ_NO_ARGUS=1 "$root/src/hz" pack "$bits/agtree" "$bits/agtree-dv.hz" -q && ! "$root/src/hz" list "$bits/agtree-dv.hz" | grep -q argus
+then pass "agz: HZ_NO_ARGUS=1 keeps DaVinci"
+else fail "agz: HZ_NO_ARGUS=1 was ignored"; fi
+
 jpg="$(find "$root/corpus/foto" -name '*.jpg' 2>/dev/null | head -1)"
 if [ -n "$jpg" ]; then
     if "$root/src/hzjpg" pack < "$jpg" | "$root/src/hzjpg" unpack | cmp -s - "$jpg"

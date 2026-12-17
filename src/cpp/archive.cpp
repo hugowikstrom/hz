@@ -312,6 +312,8 @@ std::string display_codec(const std::string &c) {
     if (c == "nvz")    return "hzcm";      // pre-rename register spelling
     if (c == "dvz")    return "davinci";
     if (c == "dvz-p")  return "davinci-p";
+    if (c == "agz")    return "argus";
+    if (c == "agz-p")  return "argus-p";
     return c;
 }
 
@@ -321,6 +323,8 @@ std::string canonical_codec(const std::string &c) {
     if (c == "hzlz")   return "nvlz";
     if (c == "davinci")   return "dvz";
     if (c == "davinci-p") return "dvz-p";
+    if (c == "argus")     return "agz";
+    if (c == "argus-p")   return "agz-p";
     return c;
 }
 
@@ -683,6 +687,8 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             cod = "nvcm-p";
         if (cod == "dvz" && b.raw.size() > SHARD_BYTES)
             cod = "dvz-p";
+        if (cod == "agz" && b.raw.size() > SHARD_BYTES)
+            cod = "agz-p";
         if (cod == "opak-eskalera") {
             // Two questions, and the first one must be cheap.
             //

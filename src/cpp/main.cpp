@@ -35,6 +35,9 @@ int hzjpg_unpack(void);
 int davinci_pack(int level);
 int davinci_unpack(void);
 const char *davinci_isa_name(void);
+int argus_worker_pack(int level);
+int argus_worker_unpack(void);
+const char *argus_isa_name(void);
 }
 
 namespace {
@@ -50,7 +53,7 @@ void help() {
 "\n"
 "flags for pack:\n"
 "  --mode M     fast | normal | small   (default small — the smallest archive)\n"
-"  --codec C    force zstd3|zstd19|zstd22|xz9e|hzcm|davinci|hzlz\n"
+"  --codec C    force zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|hzlz\n"
 "  --portable   restrict to ra/xz and no transforms: the archive can then be\n"
 "               unpacked by the stdlib Python tool (portable/hzpy.py) on\n"
 "               macOS and Windows\n"
@@ -125,6 +128,15 @@ int main(int argc, char **argv) {
         // An optional level follows pack; unpack never takes one, because
         // the level it must use is in the stream it is about to read.
         return davinci_pack(argc >= 4 ? atoi(argv[3]) : 0);
+    }
+
+    if ((cmd == "argus" || cmd == "agz") && argc >= 3) {
+        if (std::string(argv[2]) == "isa") {
+            printf("%s\n", argus_isa_name());
+            return 0;
+        }
+        if (!is_sub(argv[2], "pack", "packa")) return argus_worker_unpack();
+        return argus_worker_pack(argc >= 4 ? atoi(argv[3]) : 0);
     }
 
     if (cmd == "-h" || cmd == "--help") { help(); return 0; }
