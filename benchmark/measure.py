@@ -11,7 +11,7 @@ import hashlib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRATCH = Path(os.environ.get('NVPACK_SCRATCH', '/tmp/claude-1000/-home-hugo/23274567-06f8-47a5-80d4-1071e7e104fd/scratchpad/nvz-matning'))
+SCRATCH = Path(os.environ.get('NVPACK_SCRATCH', '/home/hugo/.cache/hz-matning'))
 
 # Each entry: name -> (pack command, unpack command).  {c}=corpus directory,
 # {cd}=its parent, {cn}=its basename, {a}=archive file, {u}=unpack directory.
@@ -69,6 +69,38 @@ def fingerprint(c: Path) -> str:
         h.update(f'{q.relative_to(c)}|{st.st_size}|{st.st_mtime_ns}\n'.encode())
     return h.hexdigest()
 
+def machine_state() -> dict:
+    """Free memory and foreign CPU load, read at the moment of measuring.
+
+    THE MEMORY DECIDES THE TIME, NOT ONLY THE SIZE.  hz admits context-mixing
+    workers through a gate sized at half of free memory (free_memory() / 2 in
+    codec.cpp), and a DaVinci worker takes a measured 618 MiB for a 32 MiB
+    shard.  On a machine with 4 GiB free that is three workers, not the
+    twelve the core count would allow - so mode `small` can come out three
+    times slower than the same binary on the same corpus an hour later, with
+    byte-identical output.  A pack time recorded without this field cannot
+    be compared with one recorded on a quiet machine, and the report says
+    its measurements were taken on an unloaded machine (section 4.5), which
+    is a claim that needs evidence rather than a habit.
+
+    Nothing here is subtracted from anything.  It is recorded so a reader can
+    see the conditions and discard a row, which is the only honest thing to
+    do with a measurement taken under load."""
+    out = {}
+    try:
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            k, v = line.split(':', 1)
+            if k in ('MemAvailable', 'MemFree', 'SwapFree', 'SwapTotal'):
+                out[k] = int(v.split()[0]) // 1024          # MiB
+    except OSError:
+        pass
+    try:
+        out['loadavg'] = float(Path('/proc/loadavg').read_text().split()[0])
+    except (OSError, ValueError):
+        pass
+    return out
+
+
 def measure(corpus: Path, name, verify=True):
     SCRATCH.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
@@ -78,6 +110,7 @@ def measure(corpus: Path, name, verify=True):
                   u=str(unpack), nv=str(ROOT/'src'/'hz'))
     pack_cmd, unpack_cmd = (c.format(**fields) for c in PACKERS[name])
     before = fingerprint(corpus)
+    state = machine_state()          # the conditions this row was taken under
     archive.unlink(missing_ok=True)
     tp = run(pack_cmd)
     size = archive.stat().st_size
@@ -98,7 +131,7 @@ def measure(corpus: Path, name, verify=True):
     shutil.rmtree(unpack, ignore_errors=True); archive.unlink(missing_ok=True)
     # The dict keys are JSON field names in results/*.json — frozen.
     return dict(packare=name, byte=size, packsek=round(tp,2), uppacksek=round(tu,2),
-                identisk=equal, korpus_stabil=stable)
+                identisk=equal, korpus_stabil=stable, maskin=state)
 
 def main():
     corpus = ROOT/'corpus'/sys.argv[1]

@@ -54,8 +54,17 @@ bytes are proven reproducible before the transform is accepted.
 .TP
 .B 5. Nothing is assumed \(em everything is probed.
 Each block chooses its codec by compressing a sample with every candidate:
-zstd, xz with a dictionary that covers the block, or the context mixer
-hzcm.
+zstd, xz with a dictionary that covers the block, or one of the three
+context mixers. Those three are a ladder, cheapest first \(em
+.BR hzcm ,
+then
+.B DaVinci
+(21 models, five mixers, two match models), then
+.B Argus
+(DaVinci's models with a tolerant parser for JSON, XML, CSV and line formats
+beside them) \(em and a rung is taken only where the sample says it is two
+percent smaller than the rung below it. A dearer model has to pay for its
+time in bytes.
 .SH SUBCOMMAND FLAGS
 .TP
 .BI \-\-mode " fast|normal|small|gpu"
@@ -68,14 +77,22 @@ established tool on both size and time on most corpora;
 is deduplication and sorting with zstd \-3, matching a plain
 \fBtar | zstd \-3\fR pipeline in speed.
 .TP
-.BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|hzcm\-p|hzlz"
-Force one codec instead of probing. Exists for measurements.
+.BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|hzlz"
+Force one codec instead of probing. Exists for measurements, and for
+answering the question the probe answers with a margin.
 .B hzcm
 forces the single-stream minimum; without the flag, blocks of 64 MiB and
-up that choose hzcm are coded as
-.B hzcm\-p
-\(em independent 32 MiB shards packed and unpacked in parallel, under two
-percent larger and three to four times faster in both directions.
+up that choose a context mixer are coded in shards \(em
+.BR hzcm\-p ,
+.B davinci\-p
+or
+.B argus\-p
+in the register, independent 32 MiB streams packed and unpacked in
+parallel, under two percent larger and three to four times faster in both
+directions.
+.B argus
+writes DaVinci's bytes wherever it finds no structure, so forcing it on
+unstructured data costs time and nothing else.
 .TP
 .B \-\-portable
 Restrict the archive to the codecs {ra, xz9e, xz9e\-j0} and switch the
@@ -162,6 +179,26 @@ rest.
 .SH FILES
 Scratch space honors
 .BR TMPDIR .
+.SH ENVIRONMENT
+.TP
+.B HZ_NO_ARGUS
+Set to anything but 0 and the probe stops asking Argus, so a block that
+reaches the context mixers lands on DaVinci instead. The ladder is
+otherwise unchanged \(em this takes away one rung, not the whole ladder.
+It exists to compare the two on a whole archive, and for anyone who would
+rather have the time: Argus costs 1.4 to 1.5 times DaVinci's.
+.TP
+.B HZ_NO_AVX2
+Set to anything but 0 and the context mixers run their baseline build
+instead of the vector one. Both builds are required to emit identical
+bytes \(em the archive format cannot depend on the processor that wrote it
+\(em and
+.B tests/isa\-identical.sh
+is what checks it. Use it to reproduce an archive on a machine without
+AVX2, or to check the claim.
+.TP
+.B TMPDIR
+Scratch space for pack and unpack.
 .SH NOTES
 .TP
 .B No special files.
