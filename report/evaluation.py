@@ -306,9 +306,16 @@ def lzma2() -> str:
 
 
 def throughput() -> str:
-    """Throughput in MiB/s, so that time can be compared across corpora."""
-    out = ['| corpus | hz normal pack | hz normal unpack | zstd -3 pack '
-           '| zstd -19 pack | xz -9e pack |', '|:--|--:|--:|--:|--:|--:|']
+    """Throughput in MiB/s, so that time can be compared across corpora.
+
+    Mode `liten` gets its own pair of columns because it is the only mode
+    that reaches a context mixer, and therefore the only one whose cost is
+    not already described by `normal`. Reading the two pairs side by side is
+    the point: the gap between them is what the smaller archive costs.
+    """
+    out = ['| corpus | hz normal pack | hz normal unpack | hz liten pack '
+           '| hz liten unpack | zstd -3 pack | zstd -19 pack | xz -9e pack |',
+           '|:--|--:|--:|--:|--:|--:|--:|--:|']
     for name, title in ALL.items():
         d = r.load(name)
         if not d: continue
@@ -318,9 +325,15 @@ def throughput() -> str:
             v = meas.get(packer)
             if not v: return '—'
             s = v[key]
-            return num(raw / s, 0) if s >= 0.05 else '>2,000'
+            if s < 0.05: return '>2,000'
+            mibs = raw / s
+            # Under 10 MiB/s a whole number hides the thing the column is
+            # for: 0.26 MiB/s and 0.49 MiB/s both print as "0" and the
+            # slowest mode looks free. One decimal below ten, none above.
+            return num(mibs, 1) if mibs < 10 else num(mibs, 0)
         out.append(f'| {title} | {speed("nvz normal")} | '
-                   f'{speed("nvz normal", "uppacksek")} | {speed("tar.zst -3 (dagens)")} | '
+                   f'{speed("nvz normal", "uppacksek")} | {speed("nvz liten")} | '
+                   f'{speed("nvz liten", "uppacksek")} | {speed("tar.zst -3 (dagens)")} | '
                    f'{speed("tar.zst -19 --long")} | {speed("tar.xz -9e")} |')
     return '\n'.join(out) + '\n\n*MiB per second, raw data through the wall clock.*'
 

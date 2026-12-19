@@ -22,7 +22,8 @@ every figure is generated from `results/*.json` and can be reproduced per append
 hz is an archiver that classifies its input and applies content-specific,
 lossless transforms — deduplication, similarity ordering, PNG inflation with
 recipe recovery, JPEG re-encoding to arithmetic code, and context-mixing
-compression (hzcm) — before selecting a codec per block by sampling. This
+compression (hzcm, DaVinci and Argus) — before selecting a codec per block
+by sampling. This
 report evaluates hz against seven established compressors on eleven corpora
 and tests two hypotheses:
 
@@ -88,8 +89,9 @@ run with `-T0`. What `-T0` yields in practice is measured in 3.10.
 `tar | zstd −3` is labelled *current* and serves as the baseline,
 as it matches the machine's existing archival script. hz is measured in
 modes `snabb` ("fast": zstd −3, no transforms), `normal` (transforms, codec
-probe per block), and `liten` ("small": additionally hzcm as a candidate;
-the default), plus `utan knep` ("no tricks": mode normal with
+probe per block), and `liten` ("small": additionally the three context
+mixers as candidates; the default), plus `utan knep` ("no tricks": mode
+normal with
 deduplication and transforms disabled) to isolate the transforms'
 contribution.
 
@@ -171,15 +173,15 @@ corpus. Negative values denote smaller archives.
 
 | corpus | raw MiB | current MiB | best classical MiB | best hz MiB | vs. current | vs. best classical | pack time hz/classical |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Source code | 55 | 11.5 | 8.2 (xz -9e) | 7.2 (liten) | −37.1 % | −12.5 % | 64 / 47 s |
-| Images (PNG) | 431 | 362.9 | 245.2 (zst -22) | 207.2 (liten) | −42.9 % | −15.5 % | 280 / 156 s |
-| Photos (JPEG) | 409 | 406.3 | 404.9 (bz2 -9) | 345.1 (normal) | −15.1 % | −14.8 % | 48 / 57 s |
-| Images (GIF) | 27 | 27.0 | 14.2 (zst -22) | 14.2 (normal) | −47.6 % | −0.0 % | 6 / 5 s |
-| Video (h264 and VP9) | 537 | 533.9 | 532.0 (zst -19) | 532.0 (normal) | −0.3 % | +0.0 % | 56 / 57 s |
-| Archives (zip and tar.gz) | 392 | 381.8 | 242.8 (zst -22) | 237.0 (liten) | −37.9 % | −2.4 % | 323 / 154 s |
-| Log files | 238 | 22.4 | 11.8 (xz -9e) | 10.2 (liten) | −54.3 % | −13.6 % | 73 / 897 s |
-| Silesia (archive level) | 202 | 63.1 | 46.2 (xz -9e) | 43.6 (liten) | −30.9 % | −5.5 % | 94 / 158 s |
-| enwik8 (archive level) | 95 | 33.8 | 23.7 (xz -9e) | 20.8 (liten) | −38.4 % | −12.1 % | 50 / 121 s |
+| Source code | 66 | 13.0 | 9.2 (xz -9e) | 7.0 (liten) | −45.8 % | −23.8 % | 253 / 48 s |
+| Images (PNG) | 436 | 367.0 | 249.8 (zst -22) | 211.8 (liten) | −42.3 % | −15.2 % | 267 / 144 s |
+| Photos (JPEG) | 25 | 25.0 | 24.9 (zst -22) | 22.4 (liten) | −10.7 % | −10.3 % | 5 / 7 s |
+| Images (GIF) | 13 | 13.1 | 3.5 (zst -22) | 3.5 (snabb) | −72.9 % | +0.0 % | 0 / 1 s |
+| Video (h264 and VP9) | 529 | 520.7 | 513.6 (zst -22) | 513.6 (normal) | −1.4 % | +0.0 % | 56 / 253 s |
+| Archives (zip and tar.gz) | 1,243 | 1,224.6 | 1,086.8 (zst -22) | 1,082.5 (liten) | −11.6 % | −0.4 % | 1150 / 365 s |
+| Log files | 1,040 | 89.8 | 40.7 (xz -9e) | 14.9 (liten) | −83.4 % | −63.5 % | 594 / 1322 s |
+| Silesia (archive level) | 202 | 63.1 | 46.2 (xz -9e) | 38.1 (liten) | −39.7 % | −17.6 % | 259 / 154 s |
+| enwik8 (archive level) | 95 | 33.8 | 23.7 (xz -9e) | 19.7 (liten) | −41.8 % | −16.9 % | 189 / 118 s |
 
 <!-- SLUT ÖVERSIKT -->
 
@@ -199,58 +201,58 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 
 | compressor | kod | png | foto | gif | film | arkiv | logg | silesia | enwik8 |
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| tar (okomprimerad) | 60.8 | 438.4 | 409.4 | 27.6 | 536.8 | 391.9 | 238.4 | 202.1 | 95.4 |
-| tar.gz -6 | 12.3 | 401.7 | 405.8 | 27.2 | 532.4 | 380.0 | 30.5 | 65.1 | 34.8 |
-| tar.gz -9 (pigz) | 12.2 | 401.9 | 406.0 | 27.2 | 532.5 | 380.1 | 29.0 | 64.5 | 34.8 |
-| tar.bz2 -9 | 9.5 | 385.4 | 404.9 | 27.3 | 535.5 | 384.5 | 18.9 | 52.0 | 27.7 |
-| tar.zst -3 (dagens) | 11.5 | 362.9 | 406.3 | 27.0 | 533.9 | 381.8 | 22.4 | 63.1 | 33.8 |
-| tar.zst -19 --long | 8.5 | 252.7 | 405.1 | 14.2 | **532.0** | 261.4 | 13.1 | 50.2 | 25.2 |
-| tar.zst -22 --ultra | 8.5 | 245.2 | 405.1 | 14.2 | 532.0 | 242.8 | 12.9 | 49.8 | 24.1 |
-| tar.xz -9e | 8.2 | 266.4 | 405.4 | 14.2 | 532.9 | 251.7 | 11.8 | 46.2 | 23.7 |
-| **hz snabb** | 11.3 | 279.3 | 408.5 | 14.4 | 536.8 | 329.0 | 22.4 | 63.2 | 33.8 |
-| **hz utan knep** | 8.2 | 256.5 | 406.4 | 14.2 | 532.0 | 242.5 | 11.9 | 46.1 | 23.6 |
-| **hz normal** | 8.2 | 219.8 | **345.1** | **14.2** | 532.0 | 242.5 | 11.9 | 46.1 | 23.6 |
-| **hz liten** | **7.2** | **207.2** | **345.1** | **14.2** | 532.0 | **237.0** | **10.2** | **43.6** | **20.8** |
+| tar (okomprimerad) | 72.1 | 443.1 | 25.5 | 13.1 | 529.2 | 1,242.7 | 1,039.6 | 202.1 | 95.4 |
+| tar.gz -6 | 14.8 | 406.3 | 25.0 | 13.1 | 519.1 | 1,223.9 | 99.2 | 65.1 | 34.8 |
+| tar.gz -9 (pigz) | 14.7 | 406.5 | 25.0 | 13.0 | 519.3 | 1,224.4 | 89.5 | 64.5 | 34.8 |
+| tar.bz2 -9 | 11.4 | 390.4 | 25.1 | 13.1 | 522.1 | 1,219.8 | 62.3 | 52.0 | 27.7 |
+| tar.zst -3 (dagens) | 13.0 | 367.0 | 25.0 | 13.1 | 520.7 | 1,224.6 | 89.8 | 63.1 | 33.8 |
+| tar.zst -19 --long | 9.6 | 256.9 | 24.9 | 3.5 | 513.6 | 1,120.5 | 50.6 | 50.2 | 25.2 |
+| tar.zst -22 --ultra | 9.5 | 249.8 | 24.9 | **3.5** | **513.6** | 1,086.8 | 50.6 | 49.8 | 24.1 |
+| tar.xz -9e | 9.2 | 272.4 | 25.0 | 3.5 | 518.9 | 1,112.5 | 40.7 | 46.2 | 23.7 |
+| **hz snabb** | 12.7 | 283.6 | 25.1 | 3.5 | 524.1 | 1,179.9 | 89.8 | 63.2 | 33.8 |
+| **hz utan knep** | 9.2 | 261.0 | 25.1 | 3.5 | 513.6 | 1,225.3 | 40.7 | 46.1 | 23.6 |
+| **hz normal** | 9.2 | 224.3 | 22.4 | 3.5 | 513.6 | 1,162.4 | 40.7 | 46.1 | 23.6 |
+| **hz liten** | **7.0** | **211.8** | **22.4** | 3.5 | 513.6 | **1,082.5** | **14.9** | **38.1** | **19.7** |
 
-*MiB per corpus; column minimum in bold. Raw sizes: kod 55, png 431, foto 409, gif 27, film 537, arkiv 392, logg 238, silesia 202, enwik8 95 MiB.*
+*MiB per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
 **Pack time**
 
 | compressor | kod | png | foto | gif | film | arkiv | logg | silesia | enwik8 |
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| tar (okomprimerad) | **0** | 3 | 2 | 0 | 1 | 1 | 0 | **0** | **0** |
-| tar.gz -6 | 2 | 20 | 19 | 1 | 24 | 18 | 4 | 12 | 7 |
-| tar.gz -9 (pigz) | 0 | 2 | 1 | 0 | 2 | 1 | 1 | 2 | 1 |
-| tar.bz2 -9 | 7 | 74 | 57 | 4 | 78 | 56 | 32 | 24 | 11 |
-| tar.zst -3 (dagens) | 0 | **1** | **0** | **0** | **0** | **0** | **0** | 0 | 0 |
-| tar.zst -19 --long | 35 | 40 | 53 | 4 | 57 | 47 | 113 | 63 | 61 |
-| tar.zst -22 --ultra | 56 | 156 | 225 | 5 | 266 | 154 | 986 | 179 | 118 |
-| tar.xz -9e | 47 | 128 | 157 | 8 | 154 | 144 | 897 | 158 | 121 |
-| **hz snabb** | 1 | 2 | 2 | 0 | 3 | 2 | 2 | 1 | 1 |
-| **hz utan knep** | 40 | 42 | 4 | 4 | 57 | 146 | 854 | 92 | 122 |
-| **hz normal** | 40 | 127 | 48 | 6 | 56 | 153 | 851 | 92 | 122 |
-| **hz liten** | 64 | 280 | 55 | 6 | 57 | 323 | 73 | 94 | 50 |
+| tar (okomprimerad) | 1 | 3 | 0 | **0** | 1 | 1 | 1 | **0** | **0** |
+| tar.gz -6 | 3 | 20 | 1 | 1 | 22 | 58 | 15 | 12 | 7 |
+| tar.gz -9 (pigz) | 0 | 2 | 0 | 0 | 2 | 3 | 3 | 2 | 1 |
+| tar.bz2 -9 | 8 | 67 | 4 | 2 | 77 | 190 | 123 | 24 | 11 |
+| tar.zst -3 (dagens) | **0** | **0** | **0** | 0 | **0** | **1** | **1** | 0 | **0** |
+| tar.zst -19 --long | 32 | 38 | 10 | 1 | 54 | 95 | 212 | 62 | 61 |
+| tar.zst -22 --ultra | 60 | 144 | 7 | 1 | 253 | 365 | 3809 | 175 | 117 |
+| tar.xz -9e | 48 | 113 | 12 | 3 | 149 | 261 | 1322 | 154 | 118 |
+| **hz snabb** | 1 | 2 | 0 | 0 | 3 | 8 | 8 | 1 | 1 |
+| **hz utan knep** | 47 | 42 | 3 | 1 | 56 | 10 | 7400 | 93 | 124 |
+| **hz normal** | 47 | 130 | 3 | 1 | 56 | 11 | 5684 | 92 | 126 |
+| **hz liten** | 253 | 267 | 5 | 1 | 56 | 1150 | 594 | 259 | 189 |
 
-*s per corpus; column minimum in bold. Raw sizes: kod 55, png 431, foto 409, gif 27, film 537, arkiv 392, logg 238, silesia 202, enwik8 95 MiB.*
+*s per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
 **Unpack time**
 
 | compressor | kod | png | foto | gif | film | arkiv | logg | silesia | enwik8 |
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| tar (okomprimerad) | **0** | **0** | **0** | **0** | **0** | **0** | **0** | **0** | **0** |
-| tar.gz -6 | 0 | 3 | 2 | 0 | 2 | 2 | 1 | 1 | 1 |
-| tar.gz -9 (pigz) | 0 | 3 | 2 | 0 | 2 | 2 | 1 | 1 | 1 |
-| tar.bz2 -9 | 2 | 44 | 41 | 3 | 54 | 39 | 6 | 10 | 6 |
-| tar.zst -3 (dagens) | 0 | 0 | **0** | **0** | 0 | 1 | 0 | 0 | 0 |
-| tar.zst -19 --long | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| tar.zst -22 --ultra | 0 | 1 | 0 | 0 | 1 | 1 | 0 | 0 | 0 |
-| tar.xz -9e | 1 | 5 | 4 | 0 | 5 | 7 | 1 | 3 | 1 |
-| **hz snabb** | 0 | 1 | 1 | 0 | 1 | 1 | 1 | 1 | 1 |
-| **hz utan knep** | 1 | 1 | 1 | 0 | 1 | 1 | 2 | 2 | 2 |
-| **hz normal** | 1 | 8 | 18 | 0 | 1 | 1 | 2 | 2 | 2 |
-| **hz liten** | 62 | 11 | 17 | 0 | 1 | 8 | 42 | 38 | 43 |
+| tar (okomprimerad) | **0** | **0** | **0** | **0** | **0** | **1** | **1** | **0** | **0** |
+| tar.gz -6 | 0 | 3 | 0 | 0 | 2 | 6 | 2 | 1 | 1 |
+| tar.gz -9 (pigz) | 0 | 3 | 0 | 0 | 2 | 5 | 2 | 1 | 1 |
+| tar.bz2 -9 | 3 | 44 | 2 | 1 | 51 | 126 | 22 | 10 | 6 |
+| tar.zst -3 (dagens) | 0 | 0 | **0** | **0** | 0 | 1 | 2 | 0 | 0 |
+| tar.zst -19 --long | 0 | 1 | **0** | **0** | 0 | 1 | 1 | 0 | 0 |
+| tar.zst -22 --ultra | 0 | 1 | **0** | **0** | 0 | 3 | 2 | 0 | 0 |
+| tar.xz -9e | 1 | 5 | 1 | 0 | 5 | 8 | 2 | 3 | 1 |
+| **hz snabb** | 1 | 1 | 0 | 0 | 2 | 6 | 7 | 1 | 1 |
+| **hz utan knep** | 1 | 1 | 0 | 0 | 2 | 6 | 12 | 3 | 2 |
+| **hz normal** | 5 | 8 | 1 | 0 | 2 | 6 | 11 | 2 | 2 |
+| **hz liten** | 206 | 10 | 2 | 0 | 1 | 48 | 546 | 212 | 145 |
 
-*s per corpus; column minimum in bold. Raw sizes: kod 55, png 431, foto 409, gif 27, film 537, arkiv 392, logg 238, silesia 202, enwik8 95 MiB.*
+*s per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
 <!-- SLUT MATRIS -->
 
@@ -261,73 +263,73 @@ Complete series per corpus. *vs. current* is the size change relative to
 
 <!-- TABELLER -->
 
-### Images (GIF) — 27.4 MiB in 105 files
+### Images (GIF) — 13.1 MiB in 12 files
 
 | compressor | size MiB | ratio | vs. current | pack time | unpack time | exact |
 |:--|--:|--:|--:|--:|--:|:-:|
-| tar (okomprimerad) | 27.62 | 0.99× | +2.1 % | 0 s | 0 s | yes |
-| tar.gz -6 | 27.18 | 1.01× | +0.5 % | 1 s | 0 s | yes |
-| tar.gz -9 (pigz) | 27.19 | 1.01× | +0.6 % | 0 s | 0 s | yes |
-| tar.bz2 -9 | 27.28 | 1.00× | +0.9 % | 4 s | 3 s | yes |
-| tar.zst -3 (dagens) | 27.04 | 1.01× | +0.0 % | **0 s** | 0 s | yes |
-| tar.zst -19 --long | 14.18 | 1.93× | −47.6 % | 4 s | 0 s | yes |
-| tar.zst -22 --ultra | 14.18 | 1.93× | −47.6 % | 5 s | 0 s | yes |
-| tar.xz -9e | 14.19 | 1.93× | −47.5 % | 8 s | 0 s | yes |
-| **hz snabb** | 14.44 | 1.90× | −46.6 % | 0 s | 0 s | yes |
-| **hz utan knep** | 14.18 | 1.93× | −47.6 % | 4 s | 0 s | yes |
-| **hz normal** | **14.18** | 1.93× | −47.6 % | 6 s | 0 s | yes |
-| **hz liten** | **14.18** | 1.93× | −47.6 % | 6 s | 0 s | yes |
+| tar (okomprimerad) | 13.10 | 1.00× | +0.1 % | **0 s** | 0 s | yes |
+| tar.gz -6 | 13.05 | 1.00× | −0.2 % | 1 s | 0 s | yes |
+| tar.gz -9 (pigz) | 13.05 | 1.00× | −0.2 % | 0 s | 0 s | yes |
+| tar.bz2 -9 | 13.13 | 1.00× | +0.4 % | 2 s | 1 s | yes |
+| tar.zst -3 (dagens) | 13.08 | 1.00× | +0.0 % | 0 s | 0 s | yes |
+| tar.zst -19 --long | 3.55 | 3.69× | −72.9 % | 1 s | 0 s | yes |
+| tar.zst -22 --ultra | **3.55** | 3.69× | −72.9 % | 1 s | 0 s | yes |
+| tar.xz -9e | 3.55 | 3.68× | −72.9 % | 3 s | 0 s | yes |
+| **hz snabb** | 3.55 | 3.68× | −72.9 % | 0 s | 0 s | yes |
+| **hz utan knep** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
+| **hz normal** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
+| **hz liten** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 
-### Video (h264 and VP9) — 536.7 MiB in 67 files
-
-| compressor | size MiB | ratio | vs. current | pack time | unpack time | exact |
-|:--|--:|--:|--:|--:|--:|:-:|
-| tar (okomprimerad) | 536.82 | 1.00× | +0.6 % | 1 s | 0 s | yes |
-| tar.gz -6 | 532.39 | 1.01× | −0.3 % | 24 s | 2 s | yes |
-| tar.gz -9 (pigz) | 532.54 | 1.01× | −0.2 % | 2 s | 2 s | yes |
-| tar.bz2 -9 | 535.53 | 1.00× | +0.3 % | 78 s | 54 s | yes |
-| tar.zst -3 (dagens) | 533.86 | 1.01× | +0.0 % | **0 s** | 0 s | yes |
-| tar.zst -19 --long | **532.02** | 1.01× | −0.3 % | 57 s | 0 s | yes |
-| tar.zst -22 --ultra | 532.03 | 1.01× | −0.3 % | 266 s | 1 s | yes |
-| tar.xz -9e | 532.86 | 1.01× | −0.2 % | 154 s | 5 s | yes |
-| **hz snabb** | 536.75 | 1.00× | +0.5 % | 3 s | 1 s | yes |
-| **hz utan knep** | 532.04 | 1.01× | −0.3 % | 57 s | 1 s | yes |
-| **hz normal** | 532.04 | 1.01× | −0.3 % | 56 s | 1 s | yes |
-| **hz liten** | 532.04 | 1.01× | −0.3 % | 57 s | 1 s | yes |
-
-### Archives (zip and tar.gz) — 391.8 MiB in 133 files
+### Video (h264 and VP9) — 529.2 MiB in 72 files
 
 | compressor | size MiB | ratio | vs. current | pack time | unpack time | exact |
 |:--|--:|--:|--:|--:|--:|:-:|
-| tar (okomprimerad) | 391.93 | 1.00× | +2.7 % | 1 s | 0 s | yes |
-| tar.gz -6 | 380.05 | 1.03× | −0.5 % | 18 s | 2 s | yes |
-| tar.gz -9 (pigz) | 380.14 | 1.03× | −0.4 % | 1 s | 2 s | yes |
-| tar.bz2 -9 | 384.49 | 1.02× | +0.7 % | 56 s | 39 s | yes |
-| tar.zst -3 (dagens) | 381.78 | 1.03× | +0.0 % | **0 s** | 1 s | yes |
-| tar.zst -19 --long | 261.37 | 1.50× | −31.5 % | 47 s | 0 s | yes |
-| tar.zst -22 --ultra | 242.77 | 1.61× | −36.4 % | 154 s | 1 s | yes |
-| tar.xz -9e | 251.75 | 1.56× | −34.1 % | 144 s | 7 s | yes |
-| **hz snabb** | 329.03 | 1.19× | −13.8 % | 2 s | 1 s | yes |
-| **hz utan knep** | 242.51 | 1.62× | −36.5 % | 146 s | 1 s | yes |
-| **hz normal** | 242.51 | 1.62× | −36.5 % | 153 s | 1 s | yes |
-| **hz liten** | **237.00** | 1.65× | −37.9 % | 323 s | 8 s | yes |
+| tar (okomprimerad) | 529.24 | 1.00× | +1.6 % | 1 s | 0 s | yes |
+| tar.gz -6 | 519.10 | 1.02× | −0.3 % | 22 s | 2 s | yes |
+| tar.gz -9 (pigz) | 519.26 | 1.02× | −0.3 % | 2 s | 2 s | yes |
+| tar.bz2 -9 | 522.14 | 1.01× | +0.3 % | 77 s | 51 s | yes |
+| tar.zst -3 (dagens) | 520.65 | 1.02× | +0.0 % | **0 s** | 0 s | yes |
+| tar.zst -19 --long | 513.60 | 1.03× | −1.4 % | 54 s | 0 s | yes |
+| tar.zst -22 --ultra | **513.57** | 1.03× | −1.4 % | 253 s | 0 s | yes |
+| tar.xz -9e | 518.87 | 1.02× | −0.3 % | 149 s | 5 s | yes |
+| **hz snabb** | 524.12 | 1.01× | +0.7 % | 3 s | 2 s | yes |
+| **hz utan knep** | 513.61 | 1.03× | −1.4 % | 56 s | 2 s | yes |
+| **hz normal** | 513.62 | 1.03× | −1.4 % | 56 s | 2 s | yes |
+| **hz liten** | 513.62 | 1.03× | −1.4 % | 56 s | 1 s | yes |
 
-### Log files — 238.3 MiB in 76 files
+### Archives (zip and tar.gz) — 1,242.7 MiB in 47 files
 
 | compressor | size MiB | ratio | vs. current | pack time | unpack time | exact |
 |:--|--:|--:|--:|--:|--:|:-:|
-| tar (okomprimerad) | 238.39 | 1.00× | +965.0 % | 0 s | 0 s | yes |
-| tar.gz -6 | 30.46 | 7.82× | +36.1 % | 4 s | 1 s | yes |
-| tar.gz -9 (pigz) | 29.03 | 8.21× | +29.7 % | 1 s | 1 s | yes |
-| tar.bz2 -9 | 18.92 | 12.60× | −15.5 % | 32 s | 6 s | yes |
-| tar.zst -3 (dagens) | 22.38 | 10.65× | +0.0 % | **0 s** | 0 s | yes |
-| tar.zst -19 --long | 13.09 | 18.21× | −41.5 % | 113 s | 0 s | yes |
-| tar.zst -22 --ultra | 12.92 | 18.45× | −42.3 % | 986 s | 0 s | yes |
-| tar.xz -9e | 11.84 | 20.12× | −47.1 % | 897 s | 1 s | yes |
-| **hz snabb** | 22.41 | 10.63× | +0.1 % | 2 s | 1 s | yes |
-| **hz utan knep** | 11.87 | 20.08× | −47.0 % | 854 s | 2 s | yes |
-| **hz normal** | 11.87 | 20.08× | −47.0 % | 851 s | 2 s | yes |
-| **hz liten** | **10.23** | 23.30× | −54.3 % | 73 s | 42 s | yes |
+| tar (okomprimerad) | 1,242.74 | 1.00× | +1.5 % | 1 s | 1 s | yes |
+| tar.gz -6 | 1,223.94 | 1.02× | −0.1 % | 58 s | 6 s | yes |
+| tar.gz -9 (pigz) | 1,224.38 | 1.01× | −0.0 % | 3 s | 5 s | yes |
+| tar.bz2 -9 | 1,219.81 | 1.02× | −0.4 % | 190 s | 126 s | yes |
+| tar.zst -3 (dagens) | 1,224.58 | 1.01× | +0.0 % | **1 s** | 1 s | yes |
+| tar.zst -19 --long | 1,120.47 | 1.11× | −8.5 % | 95 s | 1 s | yes |
+| tar.zst -22 --ultra | 1,086.81 | 1.14× | −11.3 % | 365 s | 3 s | yes |
+| tar.xz -9e | 1,112.55 | 1.12× | −9.1 % | 261 s | 8 s | yes |
+| **hz snabb** | 1,179.92 | 1.05× | −3.6 % | 8 s | 6 s | yes |
+| **hz utan knep** | 1,225.33 | 1.01× | +0.1 % | 10 s | 6 s | yes |
+| **hz normal** | 1,162.43 | 1.07× | −5.1 % | 11 s | 6 s | yes |
+| **hz liten** | **1,082.45** | 1.15× | −11.6 % | 1150 s | 48 s | yes |
+
+### Log files — 1,039.6 MiB in 36 files
+
+| compressor | size MiB | ratio | vs. current | pack time | unpack time | exact |
+|:--|--:|--:|--:|--:|--:|:-:|
+| tar (okomprimerad) | 1,039.59 | 1.00× | +1,057.8 % | 1 s | 1 s | yes |
+| tar.gz -6 | 99.22 | 10.48× | +10.5 % | 15 s | 2 s | yes |
+| tar.gz -9 (pigz) | 89.54 | 11.61× | −0.3 % | 3 s | 2 s | yes |
+| tar.bz2 -9 | 62.33 | 16.68× | −30.6 % | 123 s | 22 s | yes |
+| tar.zst -3 (dagens) | 89.79 | 11.58× | +0.0 % | **1 s** | 2 s | yes |
+| tar.zst -19 --long | 50.62 | 20.54× | −43.6 % | 212 s | 1 s | yes |
+| tar.zst -22 --ultra | 50.57 | 20.56× | −43.7 % | 3809 s | 2 s | yes |
+| tar.xz -9e | 40.75 | 25.51× | −54.6 % | 1322 s | 2 s | yes |
+| **hz snabb** | 89.79 | 11.58× | +0.0 % | 8 s | 7 s | yes |
+| **hz utan knep** | 40.66 | 25.57× | −54.7 % | 7400 s | 12 s | yes |
+| **hz normal** | 40.66 | 25.57× | −54.7 % | 5684 s | 11 s | yes |
+| **hz liten** | **14.89** | 69.81× | −83.4 % | 594 s | 546 s | yes |
 
 <!-- SLUT TABELLER -->
 
@@ -415,17 +417,17 @@ therefore reports MiB/s of raw data through the wall clock.
 
 <!-- TIDER -->
 
-| corpus | hz normal pack | hz normal unpack | zstd -3 pack | zstd -19 pack | xz -9e pack |
-|:--|--:|--:|--:|--:|--:|
-| Source code | 1 | 97 | 326 | 2 | 1 |
-| Images (PNG) | 3 | 51 | 743 | 11 | 3 |
-| Photos (JPEG) | 9 | 23 | 869 | 8 | 3 |
-| Images (GIF) | 5 | 304 | 304 | 6 | 3 |
-| Video (h264 and VP9) | 10 | 378 | 1,220 | 9 | 3 |
-| Archives (zip and tar.gz) | 3 | 353 | 1,059 | 8 | 3 |
-| Log files | 0 | 125 | 1,254 | 2 | 0 |
-| Silesia (archive level) | 2 | 82 | 612 | 3 | 1 |
-| enwik8 (archive level) | 1 | 49 | 502 | 2 | 1 |
+| corpus | hz normal pack | hz normal unpack | hz liten pack | hz liten unpack | zstd -3 pack | zstd -19 pack | xz -9e pack |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| Source code | 1.4 | 14 | 0.3 | 0.3 | 387 | 2.0 | 1.4 |
+| Images (PNG) | 3.4 | 53 | 1.6 | 42 | 908 | 12 | 3.8 |
+| Photos (JPEG) | 9.4 | 29 | 5.3 | 16 | 314 | 2.6 | 2.1 |
+| Images (GIF) | 22 | >2,000 | 21 | >2,000 | 218 | 18 | 5.0 |
+| Video (h264 and VP9) | 9.4 | 329 | 9.4 | 360 | 1,176 | 9.8 | 3.6 |
+| Archives (zip and tar.gz) | 115 | 193 | 1.1 | 26 | 1,308 | 13 | 4.8 |
+| Log files | 0.2 | 96 | 1.7 | 1.9 | 1,890 | 4.9 | 0.8 |
+| Silesia (archive level) | 2.2 | 81 | 0.8 | 1.0 | 632 | 3.3 | 1.3 |
+| enwik8 (archive level) | 0.8 | 48 | 0.5 | 0.7 | 502 | 1.6 | 0.8 |
 
 *MiB per second, raw data through the wall clock.*
 
@@ -555,26 +557,45 @@ of hz's modes the smallest of those that dominate is counted.
 
 ```
 corpus     best established                 bytes    sec | hz               bytes    sec | outcome
-kod        tar.xz -9e                   8 629 516     47 | normal       8 580 323     40 | DOMINATES (-0.57 % size, -15 % time)
-png        tar.zst -22 --ultra        257 132 369    156 | normal     230 452 176    127 | DOMINATES (-10.38 % size, -18 % time)
-foto       tar.bz2 -9                 424 611 032     57 | normal     361 834 581     48 | DOMINATES (-14.78 % size, -16 % time)
-gif        tar.zst -22 --ultra         14 867 185      5 | liten       14 864 575      6 | smaller, but slower (-0.02 % size, +20 % time)
-film       tar.zst -19 --long         557 861 782     57 | normal     557 880 433     56 | faster, but larger (+0.00 % size, -0 % time)
-arkiv      tar.zst -22 --ultra        254 567 277    154 | normal     254 287 214    153 | DOMINATES (-0.11 % size, -1 % time)
-logg       tar.xz -9e                  12 419 456    897 | liten       10 724 600     73 | DOMINATES (-13.65 % size, -92 % time)
-silesia    tar.xz -9e                  48 408 228    158 | liten       45 741 795     94 | DOMINATES (-5.51 % size, -40 % time)
-enwik8     tar.xz -9e                  24 831 492    121 | liten       21 821 216     50 | DOMINATES (-12.12 % size, -59 % time)
+kod        tar.xz -9e                   9 672 348     48 | normal       9 624 447     47 | DOMINATES (-0.50 % size, -3 % time)
+png        tar.zst -22 --ultra        261 952 621    144 | normal     235 235 738    130 | DOMINATES (-10.20 % size, -10 % time)
+foto       tar.zst -22 --ultra         26 122 192      7 | liten       23 437 448      5 | DOMINATES (-10.28 % size, -32 % time)
+gif        tar.zst -22 --ultra          3 719 184      1 | snabb        3 719 843      0 | faster, but larger (+0.02 % size, -96 % time)
+film       tar.zst -22 --ultra        538 519 656    253 | normal     538 572 362     56 | faster, but larger (+0.01 % size, -78 % time)
+arkiv      tar.zst -22 --ultra      1 139 605 520    365 | liten    1 135 031 099   1150 | smaller, but slower (-0.40 % size, +215 % time)
+logg       tar.xz -9e                  42 728 236   1322 | liten       15 615 228    594 | DOMINATES (-63.45 % size, -55 % time)
+silesia    tar.xz -9e                  48 408 228    154 | normal      48 380 400     92 | DOMINATES (-0.06 % size, -40 % time)
+enwik8     tar.xz -9e                  24 832 100    118 | liten       20 637 405    189 | smaller, but slower (-16.89 % size, +60 % time)
 
-dominates on 7 of 9 corpora
+dominates on 5 of 9 corpora
 ```
+
 
 *Max-thread verdict: each tool at its own best configuration. Section
 3.10 shows what that configuration is worth in cores — a tool that
 cannot use more of them does not get credit for leaving them idle.*
 
+*The count is five of nine, against seven of nine in the previous run,
+and the two corpora that moved are worth naming rather than averaging
+away. On `arkiv` mode `liten` is 0.40 % smaller than `zstd -22` but takes
+1,150 s against its 365 s; on `enwik8` it is 16.89 % smaller and takes
+189 s against `xz -9e`'s 118 s. Both were dominations before, and both are
+now trades: a mode that asks three context mixers for a verdict spends the
+time to ask, and where the answer was already close that time is the whole
+difference between "dominates" and "smaller, but slower".*
+
+*The two runs are not otherwise comparable, and the reader should not read
+the drop as a regression. Seven of these nine corpora were rebuilt between
+the runs — `arkiv` went from 392 to 1,243 MiB of different archives, `foto`
+from 409 to 25 MiB, `logg` from 238 to 1,040 MiB — so their before and
+after describe different data, not different packers. Only `silesia` is
+byte-for-byte the same corpus in both runs, and there the ladder is worth
+4.633× against 5.312×, a 14.7 % better ratio. That single number is the
+only clean before-and-after in this table.*
+
 <!-- SLUT DOMINANS -->
 
-![Dominance per corpus: smaller and faster on 7 of 9](img/dominance-table.png)
+![Dominance per corpus: smaller and faster on 5 of 9](img/dominance-table.png)
 
 *Dominance per corpus: hz against the smallest established packer, on size and time at once.*
 
@@ -657,26 +678,41 @@ comparison is like for like.
 
 ### 4.1 Log data: compressor choice dominates
 
-The log corpus exhibits the evaluation's highest ratio, 23.8×, and the
+The log corpus exhibits the evaluation's highest ratio, 69.8×, and the
 source can be isolated through the mode comparison: `normal` and `liten`
-differ only in whether hzcm participates in the codec probe.
+differ only in whether the context mixers participate in the codec probe.
 
 | mode | size | pack time | active difference |
 |:--|--:|--:|:--|
-| `normal` | 11.97 MiB | 864 s | codec probe zstd/xz |
-| `liten` | **10.03 MiB** | **197 s** | hzcm added |
+| `normal` | 40.66 MiB | 5,684 s | codec probe zstd/xz |
+| `liten` | **14.89 MiB** | **594 s** | the three context mixers added |
 
-hzcm won the probe for every text block, which the archive register
-confirms (2 blocks, both hzcm; 192.03 → 9.00 MiB and 46.29 → 1.03 MiB).
-That the smaller archive also packs faster is a parallelism effect: hz's
-blocks compress independently, whereas `xz -9e -T0` on this input runs
-essentially single-threaded. That was an inference when it was written and
-is now a measurement — 3.10 puts xz at 1.0–1.3× between one thread and
-twenty-four on every corpus tested, because its 192 MiB block size leaves
-nothing to split. The
-blocks' differing ratios (21.4× vs. 45.1×) illustrate adaptation: a model
-that has seen 192 MiB of syslog predicts the next block substantially
-better.
+Argus won the probe for every text block, which the archive register
+confirms — two blocks, both `argus-p`:
+
+```
+block 0  text  argus-p   964.16 ->  13.74 MiB  x70.18
+block 1  text  argus-p    75.39 ->   1.15 MiB  x65.47
+```
+
+That the smaller archive also packs **9.6 times faster** is the sharpest
+result in this report, and it has two causes rather than one. The first is
+parallelism: hz's blocks compress independently, whereas `xz -9e -T0` on
+this input runs essentially single-threaded — 3.10 puts xz at 1.0–1.3×
+between one thread and twenty-four on every corpus tested, because its
+192 MiB block size leaves nothing to split. The second is that mode
+`normal` has nowhere good to go on this data: it lands on LZMA2 at full
+strength, pays 5,684 s for it, and still produces 2.7 times the bytes that
+a context mixer produces in a tenth of the time. Where a corpus is this
+compressible, choosing the heavier algorithm is not the expensive option —
+it is the cheap one.
+
+The two blocks' ratios, 70.18× and 65.47×, run the opposite way to block
+order: the larger block compresses better, not the later one. That is what
+independent streams predict. Each block is its own stream with its own
+model built from zero, so nothing carries from block 0 into block 1, and
+the only thing that differs is how much syslog each model had to learn
+from — 964 MiB against 75 MiB.
 
 ### 4.2 Already-compressed archives: the limit of sampling
 
@@ -841,6 +877,66 @@ The price of this whole section is on the record too: hz's dictionary — and
 with it both ratio and time — now depends on how much memory the machine has
 free. Measurements must therefore be made on an otherwise unloaded machine,
 or one measures the gate rather than the compression.
+
+### 4.6 The context-mixer ladder: three compressors, one decision
+
+Mode `liten` does not have *a* context mixer. It has three, arranged as a
+ladder, and the probe climbs it one rung at a time. The three share a
+lineage and are best read in order.
+
+**hzcm** is the original: eight models, a fixed 550 MiB table, a 30 kB
+binary. **DaVinci** keeps the shape and widens it — 21 direct models, five
+mixers each selected by a different context, two match models keyed on 5
+and 32 bytes, three APM stages. **Argus** is DaVinci's model stack plus a
+tolerant parser for JSON, XML, CSV and line-oriented formats, which adds 14
+structural models, takes the mixers from five to eight and the APM stages
+from three to five, and silences six of DaVinci's models whenever a parser
+is running. It is a substitution, not only an addition.
+
+The parser is the part that needs justifying, because a tolerant parser
+inside a compressor sounds like a correctness risk. It is not, and the
+reason is structural rather than careful: the parser reads each byte *after*
+that byte has been coded, in both directions, and supplies only context for
+the next bit. Both encoder and decoder therefore compute it from bytes they
+already agree on. A wrong guess about the grammar costs bits and can never
+cost correctness, which is exactly why the parser is allowed to be tolerant
+instead of strict. With no parser selected, Argus emits DaVinci's bytes bit
+for bit — the test suite asserts this on unstructured input, where both
+produce 3,000,972 bytes.
+
+Each rung must earn its place by 2 % on the sampled block, the same
+threshold the probe already used against the cheap codecs:
+
+| sample | raw | hzcm | DaVinci | vs. hzcm | Argus | vs. DaVinci | kept |
+|:--|--:|--:|--:|--:|--:|--:|:--|
+| syslog, 400 kB | 400,000 | 30,151 | 22,641 | −24.91 % | 21,820 | −3.63 % | Argus |
+| C and C++ source, 284 kB | 290,531 | 64,550 | 61,351 | −4.96 % | 59,176 | −3.55 % | Argus |
+| JSON, 185 kB | 189,428 | 34,779 | 32,934 | −5.30 % | 31,399 | −4.66 % | Argus |
+| this report's README, 40 kB | 40,554 | 12,923 | 12,292 | −4.88 % | 12,231 | −0.50 % | DaVinci |
+
+*Each codec forced by name at level 6; every stream decoded and compared
+byte for byte.*
+
+The last row is the ladder working as designed rather than failing. Argus
+is genuinely smaller there, by 61 bytes, and is still rejected, because
+0.50 % does not pay for a parser's time. The 2 % margin exists to stop the
+ladder from buying tenths of a percent with whole seconds.
+
+Two honest consequences. First, **hzcm now loses nearly every probe it
+enters.** DaVinci beats it by 5–25 % on all four samples above, and by 5–18 %
+on binaries and Silesia members. hzcm is kept as a candidate because
+winning everywhere measured is not the same as being worth its time
+everywhere, and because its 30 kB binary and lower table pressure matter
+when the memory gate is tight — but the report should not imply the
+competition is close. It is not.
+
+Second, **the ladder costs probe time on every content class.** The three
+packs above took 638 / 2,073 / 3,144 ms on the syslog sample: asking all
+three rungs costs roughly 4× what asking hzcm alone cost. The probe answer
+is cached per content class rather than per block, so the cost is paid once
+per class per archive, and section 3.9 shows where it is nonetheless
+decisive — `arkiv` and `enwik8` moved from dominating to trading on time
+alone.
 
 ## 5. Correctness
 
