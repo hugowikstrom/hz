@@ -89,6 +89,14 @@ inline u64 rotr(u64 x, int n) { return (x >> n) | (x << (64 - n)); }
         c = c + d;       b = rotr(b ^ c, 63);             \
     } while (0)
 
+//
+// An AVX2 version - the four columns of a round in one register, the message
+// words set into vectors from the block - was written and MEASURED on the
+// same file: 3.58 s per GiB against 2.15 s for this one (Ryzen AI 9 HX 470
+// at 2 GHz), same digest.  Building eight message vectors a round costs more
+// than the four-wide mixing saves.  What made the checksum of a large file
+// fast was not hashing faster but hashing in parallel: see the part sums in
+// weights.cpp.
 void b2b_round(u64 h[8], const u8 *blk, u64 t, bool last) {
     u64 m[16];
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__

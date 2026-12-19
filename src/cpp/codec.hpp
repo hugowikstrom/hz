@@ -53,8 +53,9 @@ Byte wts_decompress(const u8 *d, size_t n, u64 raw_len, int threads);
 // those of wts_compress.  wts_pack_threads() cuts a thread count to what
 // the free memory carries.
 u64  wts_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::string &what);
-void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
+void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool check,
                        const std::function<void(const u8 *, size_t)> &sink);
+bool wts_has_sums(const u8 *d, size_t n);
 int  wts_pack_threads(int threads);
 
 constexpr size_t PROBE_BYTES = 4u << 20;

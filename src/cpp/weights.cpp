@@ -63,6 +63,7 @@
 #include <zstd.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -86,12 +87,13 @@ constexpr int    WTS_Q    = 4;             // classes per step of the exponent
 constexpr int    WTS_R    = 12;            // a row or column strays this far at most
 constexpr double WTS_BAR  = 0.99;          // a context is coded when it saves 1 %
 constexpr int    WTS_CLASSES = 32;         // tables a record's places may share out
-constexpr u8     WTS_VER  = 1;
-constexpr u8     WTS_RAW = 0, WTS_ZSTD = 1, WTS_FLOAT = 2, WTS_RECORD = 3;
+constexpr u8     WTS_VER  = 2;             // 2: every part carries the sum of its bytes
+constexpr u8     WTS_RAW = 0, WTS_ZSTD = 1, WTS_FLOAT = 2, WTS_RECORD = 4;   // 3: retired, see wts_record_pack
 constexpr u16    WTS_NOSRC = 0xFFFF;
 const char WTS_MAGIC[5] = {'W','T','S','P','1'};
 constexpr size_t WTS_HDR = 5 + 3 + 8 + 4;  // magic, version, 0, 0, raw length, part count
-constexpr size_t WTS_ROW = 1 + 8 + 8;      // kind, raw length, packed length
+constexpr size_t WTS_ROW1 = 1 + 8 + 8;     // version 1: kind, raw length, packed length
+constexpr size_t WTS_ROW = WTS_ROW1 + 16;  // version 2: and the BLAKE2b-128 of the raw bytes
 
 // The stream is little-endian and so is every machine hz builds on; the
 // memcpy is how that is said without a cast the compiler may not honour.
@@ -249,25 +251,50 @@ void wts_plane_pack(const u8 *sym, const u8 *ctx, size_t m, int nctx, Byte &out,
     const size_t at = out.size(); out.resize(at + words * 2); memcpy(out.data() + at, p, words * 2);
 }
 
-// The decoder's inner loop.  LIST: the coded symbols are scattered and idx
-// says where each goes.  CTX: each symbol picks its table by its context.
+// --- the decoder's kernel ----------------------------------------------------------
+// One rANS stream, eight states taken in turn.  The kernel decodes the next
+// n symbols of it into dst, each from the table its context names: toff[k]
+// is that table's offset in the store, or `one` for all of them when toff
+// is null.  Whoever calls it turns contexts into offsets first and puts the
+// bytes where they belong after, a few thousand at a time, so the kernel
+// itself is the same loop for a float's plane and a record's column.
 //
 // A stream that closes leaves all eight states where the encoder started
 // them and the read pointer on the last word.  That is checked, and it is a
 // real check: a damaged stream that still ends in exactly that state is as
 // unlikely as a 256-bit collision, and the archive's BLAKE2b is behind it.
-template <bool LIST, bool CTX>
-void wts_rans_read(const u8 *st, u64 sl, const u8 *const *tab, const u8 *ctx, size_t cs,
-                   const u32 *idx, size_t nc, u8 *out, size_t os) {
+struct WtsRans { u32 x[8]; const u8 *p, *e; size_t q; };
+
+inline void wts_rans_open(WtsRans &S, const u8 *st, u64 sl) {
     if (sl < 32) throw Error("wts: broken stream");
-    u32 x0, x1, x2, x3, x4, x5, x6, x7;
-    memcpy(&x0, st, 4);      memcpy(&x1, st + 4, 4);  memcpy(&x2, st + 8, 4);  memcpy(&x3, st + 12, 4);
-    memcpy(&x4, st + 16, 4); memcpy(&x5, st + 20, 4); memcpy(&x6, st + 24, 4); memcpy(&x7, st + 28, 4);
-    const u8 *p = st + 32, *e = st + sl; const u8 *const T0 = tab[0];
-    size_t q = 0;
-#define WTS_SYM(X, J) { const size_t i = LIST ? idx[q + J] : q + J; \
-        const u8 *T = CTX ? tab[ctx[i * cs]] : T0; \
-        const u32 slot = X & (WTS_TOT - 1); const u8 sy = T[slot]; out[i * os] = sy; \
+    memcpy(S.x, st, 32); S.p = st + 32; S.e = st + sl; S.q = 0;
+}
+inline void wts_rans_close(const WtsRans &S) {
+    bool closed = S.p == S.e; for (u32 v : S.x) closed = closed && v == WTS_L;
+    if (!closed) throw Error("wts: a stream does not close");
+}
+
+// One symbol with every read checked: the ends of a stream, and whatever
+// does not start on the first of the eight states.
+inline void wts_step(WtsRans &S, const u8 *T, u8 *dst) {
+    u32 &X = S.x[S.q & 7];
+    const u32 slot = X & (WTS_TOT - 1); const u8 sy = T[slot]; *dst = sy;
+    u16 fc[2]; memcpy(fc, T + WTS_TOT + 4 * (size_t)sy, 4);
+    X = (u32)fc[0] * (X >> WTS_BITS) + slot - fc[1];
+    if (X < WTS_L) {
+        if (S.e - S.p < 2) throw Error("wts: a stream runs dry");
+        u16 w; memcpy(&w, S.p, 2); S.p += 2; X = X << 16 | w;
+    }
+    S.q++;
+}
+
+void wts_run_plain(WtsRans &S, const u8 *store, const u32 *toff, u32 one, size_t n, u8 *dst) {
+    size_t k = 0;
+    for (; k < n && (S.q & 7); k++) wts_step(S, store + (toff ? toff[k] : one), dst + k);
+    u32 x0 = S.x[0], x1 = S.x[1], x2 = S.x[2], x3 = S.x[3], x4 = S.x[4], x5 = S.x[5], x6 = S.x[6], x7 = S.x[7];
+    const u8 *p = S.p, *const e = S.e; const size_t k0 = k;
+#define WTS_SYM(X, J) { const u8 *T = store + (toff ? toff[k + J] : one); \
+        const u32 slot = X & (WTS_TOT - 1); const u8 sy = T[slot]; dst[k + J] = sy; \
         u16 fc[2]; memcpy(fc, T + WTS_TOT + 4 * (size_t)sy, 4); \
         X = (u32)fc[0] * (X >> WTS_BITS) + slot - fc[1]; }
     // The refill has no branch, and is written as arithmetic so that it
@@ -278,12 +305,9 @@ void wts_rans_read(const u8 *st, u64 sl, const u8 *const *tab, const u8 *ctx, si
 #define WTS_FILL(X) { u16 w; memcpy(&w, p, 2); const u32 sh = (u32)(X < WTS_L) << 4; \
         X = (X << sh) | (w & ((1u << sh) - 1)); p += sh >> 3; }
     // Eight symbols first, the eight states knowing nothing of each other;
-    // then the refills, whose only shared thread is the read pointer.  One
-    // state's step is two loads and a multiply in a row, some seventeen
-    // cycles; eight of them in flight is what keeps the core busy while
-    // each waits.  The loop runs while sixteen bytes are left, which is the
-    // most it can read.
-    for (; q + 8 <= nc && (size_t)(e - p) >= 16; q += 8) {
+    // then the refills, whose only shared thread is the read pointer.  The
+    // loop runs while sixteen bytes are left, which is the most it can read.
+    for (; k + 8 <= n && (size_t)(e - p) >= 16; k += 8) {
         WTS_SYM(x0, 0) WTS_SYM(x1, 1) WTS_SYM(x2, 2) WTS_SYM(x3, 3)
         WTS_SYM(x4, 4) WTS_SYM(x5, 5) WTS_SYM(x6, 6) WTS_SYM(x7, 7)
         WTS_FILL(x0) WTS_FILL(x1) WTS_FILL(x2) WTS_FILL(x3)
@@ -291,21 +315,22 @@ void wts_rans_read(const u8 *st, u64 sl, const u8 *const *tab, const u8 *ctx, si
     }
 #undef WTS_SYM
 #undef WTS_FILL
-    u32 x[8] = { x0, x1, x2, x3, x4, x5, x6, x7 };
-    for (; q < nc; q++) {                       // the tail, with every read checked
-        const int J = (int)(q & 7); const size_t i = LIST ? idx[q] : q;
-        const u8 *T = CTX ? tab[ctx[i * cs]] : T0;
-        const u32 slot = x[J] & (WTS_TOT - 1); const u8 sy = T[slot]; out[i * os] = sy;
-        u16 fc[2]; memcpy(fc, T + WTS_TOT + 4 * (size_t)sy, 4);
-        x[J] = (u32)fc[0] * (x[J] >> WTS_BITS) + slot - fc[1];
-        if (x[J] < WTS_L) {
-            if (e - p < 2) throw Error("wts: a stream runs dry");
-            u16 w; memcpy(&w, p, 2); p += 2; x[J] = x[J] << 16 | w;
-        }
-    }
-    bool closed = p == e; for (u32 v : x) closed = closed && v == WTS_L;
-    if (!closed) throw Error("wts: a stream does not close");
+    S.x[0] = x0; S.x[1] = x1; S.x[2] = x2; S.x[3] = x3; S.x[4] = x4; S.x[5] = x5; S.x[6] = x6; S.x[7] = x7;
+    S.p = p; S.q += k - k0;
+    for (; k < n; k++) wts_step(S, store + (toff ? toff[k] : one), dst + k);
 }
+
+// An eight-lane version of this loop was written and MEASURED, with the two
+// table lookups as AVX2 gathers and the refill dealt to its lanes through a
+// table of permutations: 6.1 s for the 1.1 GB of bge-m3 fp16 on one core
+// where this loop takes 4.1 s (Ryzen AI 9 HX 470).  A gather is eight loads
+// the core could have issued itself, plus the cost of asking; it is not
+// here.
+typedef void (*WtsRun)(WtsRans &, const u8 *, const u32 *, u32, size_t, u8 *);
+inline WtsRun wts_run() { return wts_run_plain; }
+
+constexpr size_t WTS_CHUNK = 4096;         // symbols handed to the kernel at a time
+constexpr u32    WTS_NONE  = 0xFFFFFFFFu;  // "this context has no table"
 
 // Symbols are written os bytes apart and contexts read cs bytes apart, so a
 // float's planes are decoded straight into the numbers they belong to: the
@@ -317,6 +342,8 @@ struct WtsPlane {
     std::unique_ptr<u32[]> store;               // u32: aligned for the (freq, start) pairs
     std::vector<const u8 *> tab;                // per context; nullptr = stored
     u8 coded[256] = {0};
+    u32 off[256];                               // per context: its table's offset in the store, or WTS_NONE
+    const u8 *base = nullptr;                   // the store, as bytes
     const u8 *raw = nullptr, *st = nullptr; u64 nraw = 0, sl = 0;
 };
 void wts_plane_head(Rd &r, size_t m, int nctx, WtsPlane &P) {
@@ -324,10 +351,11 @@ void wts_plane_head(Rd &r, size_t m, int nctx, WtsPlane &P) {
     int ncoded = 0; for (int c = 0; c < nctx; c++) ncoded += map[c >> 3] >> (c & 7) & 1;
     P.store.reset(new u32[(size_t)ncoded * WTS_TAB / 4 + 1]);
     u8 *T = (u8 *)(void *)P.store.get();
-    P.tab.assign(nctx, nullptr);
+    P.tab.assign(nctx, nullptr); P.base = T;
+    for (u32 &o : P.off) o = WTS_NONE;
     for (int c = 0, k = 0; c < nctx; c++) if (map[c >> 3] >> (c & 7) & 1) {
         wts_get_table(r, T + (size_t)k * WTS_TAB);
-        P.tab[c] = T + (size_t)k * WTS_TAB; P.coded[c] = 1; k++;
+        P.tab[c] = T + (size_t)k * WTS_TAB; P.coded[c] = 1; P.off[c] = (u32)((size_t)k * WTS_TAB); k++;
     }
     P.nraw = r.q(); if (P.nraw > m) throw Error("wts: broken plane");
     P.raw = r.take(P.nraw);
@@ -336,21 +364,33 @@ void wts_plane_head(Rd &r, size_t m, int nctx, WtsPlane &P) {
 
 void wts_plane_unpack(Rd &r, const u8 *ctx, size_t cs, size_t m, int nctx, u8 *out, size_t os = 1) {
     WtsPlane P; wts_plane_head(r, m, nctx, P);
-    const std::vector<const u8 *> &tab = P.tab; const u8 *coded = P.coded;
-    const u8 *raw = P.raw, *st = P.st; const u64 nraw = P.nraw, sl = P.sl;
+    const u8 *coded = P.coded; const u8 *raw = P.raw; const u64 nraw = P.nraw;
     const size_t nc = m - (size_t)nraw;
     if (!nc) {
-        if (sl) throw Error("wts: broken plane");
+        if (P.sl) throw Error("wts: broken plane");
         if (os == 1) { if (m) memcpy(out, raw, m); }
         else for (size_t i = 0; i < m; i++) out[i * os] = raw[i];
         return;
     }
+    const WtsRun run = wts_run();
+    WtsRans S; wts_rans_open(S, P.st, P.sl);
+    u32 toff[WTS_CHUNK]; u8 tmp[WTS_CHUNK];
     if (!nraw) {
-        // Every symbol is coded, so every context met must have a table.
-        if (ctx) { for (size_t i = 0; i < m; i++) if (!coded[ctx[i * cs]]) throw Error("wts: broken plane");
-                   wts_rans_read<false, true>(st, sl, tab.data(), ctx, cs, nullptr, m, out, os); }
-        else     { if (!coded[0]) throw Error("wts: broken plane");
-                   wts_rans_read<false, false>(st, sl, tab.data(), nullptr, 1, nullptr, m, out, os); }
+        // Every symbol is coded, so every context met must have a table: an
+        // offset of WTS_NONE has all its bits set and shows in the OR.
+        if (!ctx && !coded[0]) throw Error("wts: broken plane");
+        for (size_t i = 0; i < m; i += WTS_CHUNK) {
+            const size_t n = std::min(WTS_CHUNK, m - i);
+            if (ctx) {
+                u32 seen = 0; const u8 *cp = ctx + i * cs;
+                for (size_t k = 0; k < n; k++, cp += cs) { toff[k] = P.off[*cp]; seen |= toff[k]; }
+                if (seen == WTS_NONE) throw Error("wts: broken plane");
+            }
+            u8 *dst = os == 1 ? out + i : tmp;
+            run(S, P.base, ctx ? toff : nullptr, P.off[0], n, dst);
+            if (os != 1) { u8 *op = out + i * os; for (size_t k = 0; k < n; k++, op += os) *op = tmp[k]; }
+        }
+        wts_rans_close(S);
         return;
     }
     if (!ctx) throw Error("wts: broken plane");
@@ -374,7 +414,13 @@ void wts_plane_unpack(Rd &r, const u8 *ctx, size_t cs, size_t m, int nctx, u8 *o
             *op = *rp;    rp += 1 - c;
         }
     }
-    wts_rans_read<true, true>(st, sl, tab.data(), ctx, cs, idx.get(), nc, out, os);
+    for (size_t q = 0; q < nc; q += WTS_CHUNK) {
+        const size_t n = std::min(WTS_CHUNK, nc - q); const u32 *ip = idx.get() + q;
+        for (size_t k = 0; k < n; k++) toff[k] = P.off[ctx[(size_t)ip[k] * cs]];
+        run(S, P.base, toff, 0, n, tmp);
+        for (size_t k = 0; k < n; k++) out[(size_t)ip[k] * os] = tmp[k];
+    }
+    wts_rans_close(S);
 }
 
 // --- floats ----------------------------------------------------------------------
@@ -749,19 +795,34 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
     return L;
 }
 
-//   u32 record size   u16 contexts   context base of each place   u8 folds
+//   u32 record size   u16 contexts   u16 tile   context base of each place
+//   u8 folds
 //   [fold tables, 256 bytes each
 //    u16 source of each place (0xFFFF: none)   u8 fold of each place
 //    u16 visiting order of the places]
 //   then one plane's worth: bitmap, tables, stored bytes, stream
 //
-// A record is decoded in one pass, place by place in the visiting order,
-// each byte written where it belongs.  A place's context is its base, plus
-// the fold of its source byte when it has one - which is why the order is
-// in the stream: a source has to be visited before the place that asks for
-// it, and Q6_K keeps its high bits behind its low ones.  The last record of
-// a part may be short; places are counted from the part's first byte, and a
-// source beyond the end reads as zero.
+// The records are taken a TILE at a time - a few hundred of them, 32 KiB or
+// so - and within a tile place by place in the visiting order: first every
+// record's byte at the first place, then every record's byte at the second.
+// A place's context is its base, plus the fold of its source byte when it
+// has one - which is why the order is in the stream: a source has to be
+// visited before the place that asks for it, and Q6_K keeps its high bits
+// behind its low ones.
+//
+// The order is for the decoder.  Record by record (part kind 3, which this
+// replaced before any archive left the machine it was written on) a symbol's
+// context hung on a byte decoded a few symbols earlier, and the eight states
+// of the stream queued behind one another: MEASURED 140 MiB/s per core on
+// Q5_K.  Place by place, the whole column a context is read from is already
+// there, the contexts of a column are turned into table offsets in one pass,
+// and the kernel decodes it as it decodes a float's plane.  The tile keeps
+// the columns in the first-level cache until they are turned back into
+// records.
+//
+// The last record of a part may be short; places are counted from the
+// part's first byte, a place beyond the end has no symbol, and a source
+// beyond the end reads as zero.
 struct WtsVisit { u16 pos, src; u8 base, fd; };
 
 Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
@@ -812,7 +873,9 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
           for (u16 k : now) { done[k] = 1; ord.push_back(k); }
           if (ord.size() == before) throw Error("wts: a layout runs in a circle");
       } }
-    Byte out; put32(out, (u32)B); put16(out, (u16)nctx);
+    // The tile: whole groups of eight records, about 32 KiB of them.
+    const size_t T = std::max<size_t>(8, std::min<size_t>(4096, (32768 / B) & ~(size_t)7));
+    Byte out; put32(out, (u32)B); put16(out, (u16)nctx); put16(out, (u16)T);
     out.insert(out.end(), cls.begin(), cls.end());
     out.push_back(two ? (u8)L->folds.size() : 0);
     if (two) {
@@ -822,20 +885,25 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
         for (u16 v : ord) put16(out, v);
     }
     Byte sym(n), ctx(n); size_t at = 0;
-    for (size_t base = 0; base < n; base += B) {
-        const size_t len = std::min(B, n - base);
+    const size_t R = (n + B - 1) / B;
+    for (size_t r0 = 0; r0 < R; r0 += T) {
+        const size_t r1 = std::min(R, r0 + T);
         for (size_t t = 0; t < B; t++) {
-            const size_t k = ord[t]; if (k >= len) continue;
-            int c = cls[k];
-            if (!use[k]) c += L->folds[L->fd[k]][src[k] < len ? d[base + src[k]] : 0];
-            sym[at] = d[base + k]; ctx[at] = (u8)c; at++;
+            const size_t k = ord[t];
+            for (size_t r = r0; r < r1; r++) {
+                const size_t base = r * B, len = std::min(B, n - base);
+                if (k >= len) continue;
+                int c = cls[k];
+                if (!use[k]) c += L->folds[L->fd[k]][src[k] < len ? d[base + src[k]] : 0];
+                sym[at] = d[base + k]; ctx[at] = (u8)c; at++;
+            }
         }
     }
     // The contexts a fold hands out are coded together or not at all.  One
     // by one, some of a place's contexts would clear the bar and some would
     // not, and then whether the decoder decodes or copies the next byte
-    // would hang on the data: a branch it cannot predict, at every byte.
-    // MEASURED on Q5_K: 113 MiB/s per core with the contexts judged singly.
+    // would hang on the data.  The decoder relies on it: it takes a column
+    // as coded or as stored, and refuses one that is half of each.
     Byte rule(nctx, 0);
     if (two) {
         std::vector<u64> hist((size_t)nctx * 256, 0);
@@ -861,8 +929,8 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
 
 void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
     auto bad = [] { throw Error("wts: broken record part"); };
-    Rd r{ d, d + n }; const size_t B = r.d(); const int nctx = r.w();
-    if (!B || B > 65535 || nctx < 1 || nctx > 256) bad();
+    Rd r{ d, d + n }; const size_t B = r.d(); const int nctx = r.w(); const size_t T = r.w();
+    if (!B || B > 65535 || nctx < 1 || nctx > 256 || !T || (u64)T * B > ((u64)8 << 20)) bad();
     const u8 *cls = r.take(B);
     const int nfold = r.b();
     const u8 *folds = r.take((u64)nfold * 256);
@@ -888,40 +956,58 @@ void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
     WtsPlane P; wts_plane_head(r, raw, nctx, P);
     if (r.p != r.e) bad();
     if (P.nraw == raw) { if (P.sl) bad(); if (raw) memcpy(out, P.raw, raw); return; }
-    if (P.sl < 32) bad();
-    u32 x[8]; memcpy(x, P.st, 32);
-    const u8 *sp = P.st + 32, *se = P.st + P.sl, *rp = P.raw, *re = P.raw + P.nraw;
-    size_t turn = 0;
-    for (size_t base = 0; base < raw; base += B) {
-        const size_t len = std::min(B, raw - base); u8 *rec = out + base;
-        // A record reads at most two stream bytes per place.  While that
-        // much is left the refill needs no test - and must not have one,
-        // see wts_rans_read; the last records of a part take the careful
-        // path.  A stored byte is always asked for: that test is the same
-        // at the same place of every record, and the predictor has it.
-        const bool roomy = (size_t)(se - sp) >= 2 * len;
+    // What a source byte says, as the offset of the table it selects: one
+    // table of 256 per (base, fold) that some place uses.
+    std::vector<std::vector<u32>> offs; std::vector<int> which(B, -1);
+    { std::map<std::pair<int, int>, int> seen;
+      for (size_t t = 0; t < B; t++) if (v[t].src != WTS_NOSRC) {
+          const std::pair<int, int> key{ v[t].base, v[t].fd };
+          auto it = seen.find(key);
+          if (it == seen.end()) {
+              std::vector<u32> o(256);
+              for (int b = 0; b < 256; b++) o[b] = P.off[(size_t)v[t].base + folds[(size_t)v[t].fd * 256 + b]];
+              it = seen.emplace(key, (int)offs.size()).first; offs.push_back(std::move(o));
+          }
+          which[t] = it->second;
+      } }
+    const WtsRun run = wts_run();
+    WtsRans S; wts_rans_open(S, P.st, P.sl);
+    const u8 *rp = P.raw, *const re = P.raw + P.nraw;
+    const size_t R = (raw + B - 1) / B, last = raw - (R - 1) * B;
+    Byte col(T * B); std::vector<u32> toff(T);
+    for (size_t r0 = 0; r0 < R; r0 += T) {
+        const size_t cnt = std::min(T, R - r0);
+        const bool cut = r0 + cnt == R && last < B;
+        if (cut) memset(col.data(), 0, col.size());
         for (size_t t = 0; t < B; t++) {
-            const WtsVisit &w = v[t]; if (w.pos >= len) continue;
-            size_t c = w.base;
-            if (w.src != WTS_NOSRC) c += folds[(size_t)w.fd * 256 + (w.src < len ? rec[w.src] : 0)];
-            const u8 *T = P.tab[c];
-            if (!T) { if (rp == re) bad(); rec[w.pos] = *rp++; continue; }
-            u32 X = x[turn & 7];
-            const u32 slot = X & (WTS_TOT - 1); const u8 sy = T[slot]; rec[w.pos] = sy;
-            u16 fc[2]; memcpy(fc, T + WTS_TOT + 4 * (size_t)sy, 4);
-            X = (u32)fc[0] * (X >> WTS_BITS) + slot - fc[1];
-            if (roomy) {
-                u16 wd; memcpy(&wd, sp, 2); const u32 sh = (u32)(X < WTS_L) << 4;
-                X = (X << sh) | (wd & ((1u << sh) - 1)); sp += sh >> 3;
-            } else if (X < WTS_L) {
-                if (se - sp < 2) bad();
-                u16 wd; memcpy(&wd, sp, 2); sp += 2; X = X << 16 | wd;
+            const WtsVisit &w = v[t];
+            const size_t m = cnt - (cut && w.pos >= last ? 1 : 0);
+            if (!m) continue;
+            u8 *dst = &col[(size_t)w.pos * T];
+            u32 one = P.off[w.base]; const u32 *offp = nullptr;
+            if (w.src != WTS_NOSRC) {
+                // A column is coded or stored as a whole - the packer sees
+                // to that - and one that is half of each is damage.
+                const u32 *TO = offs[(size_t)which[t]].data(); const u8 *sc = &col[(size_t)w.src * T];
+                u32 any = 0, all = WTS_NONE;
+                for (size_t k = 0; k < m; k++) { const u32 o = TO[sc[k]]; toff[k] = o; any |= o; all &= o; }
+                if (all != WTS_NONE && any == WTS_NONE) bad();
+                one = all; offp = toff.data();
             }
-            x[turn & 7] = X; turn++;
+            if (one == WTS_NONE) {
+                if ((size_t)(re - rp) < m) bad();
+                memcpy(dst, rp, m); rp += m;
+            } else run(S, P.base, offp, one, m, dst);
+        }
+        // the columns back into records
+        for (size_t k = 0; k < cnt; k++) {
+            u8 *rec = out + (r0 + k) * B; const size_t len = cut && k + 1 == cnt ? last : B;
+            const u8 *c = col.data() + k;
+            for (size_t q = 0; q < len; q++, c += T) rec[q] = *c;
         }
     }
-    bool closed = sp == se && rp == re; for (u32 s8 : x) closed = closed && s8 == WTS_L;
-    if (!closed) bad();
+    if (rp != re) bad();
+    wts_rans_close(S);
 }
 
 // --- reading GGUF ------------------------------------------------------------------
@@ -1133,34 +1219,51 @@ bool wts_wants(const u8 *d, size_t n) {
 }
 
 //   "WTSP1"  version  0  0   u64 raw length   u32 part count
-//   per part: u8 kind, u64 raw length, u64 packed length
+//   per part: u8 kind, u64 raw length, u64 packed length, 16 bytes of sum
 //   the parts
+//
+// The sum is the BLAKE2b-128 of the part's raw bytes.  It is there for the
+// file that is too large to check any other way in reasonable time: the
+// archive's own checksum is one BLAKE2b over the whole file, which is one
+// thread at half a gigabyte a second, and MEASURED on the 5.85 GB of
+// Qwen3-8B that was 10.9 s of an unpack whose decoding took 5.9.  Sixteen
+// megabytes at a time the same function runs on every core at once.  Every
+// byte that leaves the decoder is still covered by a 128-bit sum; what is
+// no longer recomputed on that path is the one sum over all of them (see
+// unpack in archive.cpp, and HZ_SUM_WHOLE there).
+//
+// Version 1 had no sums and is still read.
 namespace {
-Byte wts_head(u64 n, const std::vector<WPart> &parts, const Byte &kinds, const std::vector<u64> &lens) {
+Byte wts_head(u64 n, const std::vector<WPart> &parts, const Byte &kinds, const std::vector<u64> &lens, const Byte &sums) {
     Byte out; out.reserve(WTS_HDR + parts.size() * WTS_ROW);
     out.insert(out.end(), WTS_MAGIC, WTS_MAGIC + 5);
     out.push_back(WTS_VER); out.push_back(0); out.push_back(0);
     put64(out, n); put32(out, (u32)parts.size());
-    for (size_t i = 0; i < parts.size(); i++) { out.push_back(kinds[i]); put64(out, parts[i].len); put64(out, lens[i]); }
+    for (size_t i = 0; i < parts.size(); i++) {
+        out.push_back(kinds[i]); put64(out, parts[i].len); put64(out, lens[i]);
+        out.insert(out.end(), sums.begin() + (long)(i * 16), sums.begin() + (long)(i * 16 + 16));
+    }
     return out;
 }
 
-struct WRow { u8 kind; u64 raw, off, len, at; };
+struct WRow { u8 kind; u64 raw, off, len, at; const u8 *sum; };
 
 // The part table, checked against the container and the block before a
 // byte of any part is believed.
 u64 wts_rows(const u8 *d, size_t n, u64 raw_len, std::vector<WRow> &rows) {
     if (n < WTS_HDR || memcmp(d, WTS_MAGIC, 5)) throw Error("wts: broken container");
-    if (d[5] != WTS_VER) throw Error("wts: unknown container version");
+    if (d[5] != 1 && d[5] != WTS_VER) throw Error("wts: unknown container version");
     if (d[6] || d[7]) throw Error("wts: unknown container flags");
+    const size_t row = d[5] == 1 ? WTS_ROW1 : WTS_ROW;
     u64 raw; u32 np; memcpy(&raw, d + 8, 8); memcpy(&np, d + 16, 4);
     if (raw_len && raw != raw_len) throw Error("wts: length disagrees with the register");
-    if ((u64)np > (n - WTS_HDR) / WTS_ROW) throw Error("wts: implausible part table");
+    if ((u64)np > (n - WTS_HDR) / row) throw Error("wts: implausible part table");
     rows.resize(np);
-    u64 pos = WTS_HDR + (u64)np * WTS_ROW, at = 0;
+    u64 pos = WTS_HDR + (u64)np * row, at = 0;
     for (u32 i = 0; i < np; i++) {
-        const u8 *r = d + WTS_HDR + (size_t)i * WTS_ROW; WRow &w = rows[i];
+        const u8 *r = d + WTS_HDR + (size_t)i * row; WRow &w = rows[i];
         w.kind = r[0]; memcpy(&w.raw, r + 1, 8); memcpy(&w.len, r + 9, 8);
+        w.sum = d[5] == 1 ? nullptr : r + 17;
         if (w.len > n - pos) throw Error("wts: part lengths overrun the container");
         if (w.raw > raw - at) throw Error("wts: part lengths overrun the block");
         // No part of this coder shrinks its input by more than a few
@@ -1171,13 +1274,30 @@ u64 wts_rows(const u8 *d, size_t n, u64 raw_len, std::vector<WRow> &rows) {
     if (pos != n || at != raw) throw Error("wts: lengths do not match the container");
     return raw;
 }
+
+// One part out, and held against its sum when the caller asks: the caller
+// that checks the whole file afterwards does not need both.
+void wts_row_unpack(const u8 *d, const WRow &w, u8 *out, bool check) {
+    wts_part_unpack(w.kind, d + w.off, (size_t)w.len, out, (size_t)w.raw);
+    if (check && w.sum) {
+        u8 h[16]; blake2b128(out, (size_t)w.raw, h);
+        if (memcmp(h, w.sum, 16)) throw Error("wts: a part does not match its sum");
+    }
+}
 }  // namespace
+
+// Whether a container's parts carry sums, so that unpacking it with the
+// check on leaves nothing unchecked.
+bool wts_has_sums(const u8 *d, size_t n) { return n >= WTS_HDR && !memcmp(d, WTS_MAGIC, 5) && d[5] >= 2; }
 
 Byte wts_compress(const u8 *d, size_t n, int threads) {
     std::vector<WPart> parts; wts_plan(d, n, parts);
     WtsLearned learned; wts_learn_all(d, parts, threads, learned);
-    std::vector<Byte> packed(parts.size()); Byte kinds(parts.size());
-    wts_parallel(parts.size(), threads, [&](size_t i) { packed[i] = wts_part_pack(d, parts[i], kinds[i]); });
+    std::vector<Byte> packed(parts.size()); Byte kinds(parts.size()), sums(parts.size() * 16);
+    wts_parallel(parts.size(), threads, [&](size_t i) {
+        packed[i] = wts_part_pack(d, parts[i], kinds[i]);
+        blake2b128(d + parts[i].off, (size_t)parts[i].len, &sums[i * 16]);
+    });
     std::vector<u64> lens(parts.size());
     u64 total = WTS_HDR + (u64)parts.size() * WTS_ROW;
     for (size_t i = 0; i < parts.size(); i++) { lens[i] = packed[i].size(); total += lens[i]; }
@@ -1193,7 +1313,7 @@ Byte wts_compress(const u8 *d, size_t n, int threads) {
                     (unsigned long long)kv.second.first, (unsigned long long)kv.second.second,
                     kv.second.first ? (double)kv.second.second / kv.second.first : 0.0);
     }
-    Byte out = wts_head(n, parts, kinds, lens); out.reserve(total);
+    Byte out = wts_head(n, parts, kinds, lens, sums); out.reserve(total);
     for (Byte &p : packed) { out.insert(out.end(), p.begin(), p.end()); Byte().swap(p); }
     return out;
 }
@@ -1206,7 +1326,7 @@ u64 wts_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::st
     std::vector<WPart> parts; wts_plan(d, n, parts);
     WtsLearned learned; wts_learn_all(d, parts, threads, learned);
     const size_t np = parts.size();
-    Byte kinds(np); std::vector<u64> lens(np);
+    Byte kinds(np), sums(np * 16); std::vector<u64> lens(np);
     const off_t start = ftello(out);
     if (start < 0) throw Error(what + ": cannot seek");
     const Byte blank(WTS_HDR + np * WTS_ROW);
@@ -1216,13 +1336,16 @@ u64 wts_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::st
     for (size_t base = 0; base < np; base += win) {
         const size_t cnt = std::min(win, np - base);
         std::vector<Byte> packed(cnt);
-        wts_parallel(cnt, threads, [&](size_t i) { packed[i] = wts_part_pack(d, parts[base + i], kinds[base + i]); });
+        wts_parallel(cnt, threads, [&](size_t i) {
+            packed[i] = wts_part_pack(d, parts[base + i], kinds[base + i]);
+            blake2b128(d + parts[base + i].off, (size_t)parts[base + i].len, &sums[(base + i) * 16]);
+        });
         for (size_t i = 0; i < cnt; i++) {
             write_checked(out, packed[i].data(), packed[i].size(), what);
             lens[base + i] = packed[i].size(); total += packed[i].size();
         }
     }
-    const Byte head = wts_head(n, parts, kinds, lens);
+    const Byte head = wts_head(n, parts, kinds, lens, sums);
     if (fseeko(out, start, SEEK_SET) != 0) throw Error(what + ": cannot seek");
     write_checked(out, head.data(), head.size(), what);
     if (fseeko(out, 0, SEEK_END) != 0) throw Error(what + ": cannot seek");
@@ -1233,16 +1356,15 @@ Byte wts_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
     std::vector<WRow> rows;
     const u64 raw = wts_rows(d, n, raw_len, rows);
     Byte out(raw);
-    wts_parallel(rows.size(), threads, [&](size_t i) {
-        const WRow &w = rows[i];
-        wts_part_unpack(w.kind, d + w.off, (size_t)w.len, out.data() + w.at, (size_t)w.raw);
-    });
+    // No part sums here: a block unpacked into memory is checked file by
+    // file as it is written, and once is enough.
+    wts_parallel(rows.size(), threads, [&](size_t i) { wts_row_unpack(d, rows[i], out.data() + rows[i].at, false); });
     return out;
 }
 
 // Unpacking a window of parts at a time and handing the bytes on in order:
 // what a block larger than memory is written and checksummed from.
-void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
+void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool check,
                        const std::function<void(const u8 *, size_t)> &sink) {
     std::vector<WRow> rows;
     wts_rows(d, n, raw_len, rows);
@@ -1252,6 +1374,9 @@ void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
     // a time.
     const size_t win = (size_t)std::max(1, threads);
     Byte buf[2]; std::thread out; std::exception_ptr failed; int turn = 0;
+    // HZ_TIMING=1: how long the windows took to decode and to hand on.
+    const bool timing = getenv("HZ_TIMING") != nullptr; double t_dec = 0, t_out = 0;
+    auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     auto settle = [&] { if (out.joinable()) out.join(); if (failed) std::rethrow_exception(failed); };
     try {
         for (size_t base = 0; base < rows.size(); base += win, turn ^= 1) {
@@ -1259,16 +1384,21 @@ void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
             const u64 from = rows[base].at, upto = rows[base + cnt - 1].at + rows[base + cnt - 1].raw;
             Byte &b = buf[turn];
             b.resize((size_t)(upto - from));
+            const double t0 = now();
             wts_parallel(cnt, threads, [&](size_t i) {
                 const WRow &w = rows[base + i];
-                wts_part_unpack(w.kind, d + w.off, (size_t)w.len, b.data() + (w.at - from), (size_t)w.raw);
+                wts_row_unpack(d, w, b.data() + (w.at - from), check);
             });
+            t_dec += now() - t0;
             settle();
-            out = std::thread([&sink, &failed, &b] {
+            out = std::thread([&sink, &failed, &b, &t_out, &now] {
+                const double t1 = now();
                 try { sink(b.data(), b.size()); } catch (...) { failed = std::current_exception(); }
+                t_out += now() - t1;
             });
         }
         settle();
+        if (timing) fprintf(stderr, "  timing stream   decode %.3f s, write and sum %.3f s\n", t_dec, t_out);
     } catch (...) { if (out.joinable()) out.join(); throw; }
 }
 

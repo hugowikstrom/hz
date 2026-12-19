@@ -1085,10 +1085,19 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                 const Block &bl = reg.blocks[ob.blk];
                 FILE *wf = fopen(s.c_str(), "wb");
                 if (!wf) throw Error(s + ": cannot write");
+                // A container whose parts carry sums is checked part by
+                // part, on every core, as it is decoded; the one sum over
+                // the whole file is then not recomputed - on a model file
+                // it is the slowest thing in the unpack (weights.cpp has
+                // the measurement).  HZ_SUM_WHOLE=1 computes it anyway,
+                // and so does `hz -t`, whose business is the register.
+                const bool by_part = wts_has_sums(mapped_archive.p + bl.off, (size_t)bl.clen)
+                                     && !o.sum_whole && !getenv("HZ_SUM_WHOLE");
                 Blake2b sum;
                 try {
-                    wts_decompress_to(mapped_archive.p + bl.off, (size_t)bl.clen, bl.raw_len, jobs,
+                    wts_decompress_to(mapped_archive.p + bl.off, (size_t)bl.clen, bl.raw_len, jobs, by_part,
                                       [&](const u8 *d, size_t n) {
+                        if (by_part) { write_checked(wf, d, n, s); return; }
                         // Writing and summing wait on different things, as
                         // below: side by side.
                         std::thread hasher([&] { sum.update(d, n); });
@@ -1098,8 +1107,10 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                     });
                 } catch (...) { fclose(wf); unlink(s.c_str()); throw; }   // half a model is worse than none
                 close_checked(wf, s, true);
-                u8 h[16]; sum.final(h);
-                if (memcmp(h, ob.hash, reg.hash_len)) { unlink(s.c_str()); throw Error(s + ": content does not match the register"); }
+                if (!by_part) {
+                    u8 h[16]; sum.final(h);
+                    if (memcmp(h, ob.hash, reg.hash_len)) { unlink(s.c_str()); throw Error(s + ": content does not match the register"); }
+                }
                 set_metadata(s, p.mode, p.mtime_ns, false);
                 return;
             }
@@ -1233,7 +1244,7 @@ bool verify(const std::string &archive, const PackOpts &o) {
     std::string d = tmpl;
     bool ok = true;
     try {
-        PackOpts po = o; po.quiet = true;
+        PackOpts po = o; po.quiet = true; po.sum_whole = true;
         unpack(archive, d, po);      // every file is checked against its hash
     } catch (const std::exception &) {
         ok = false;

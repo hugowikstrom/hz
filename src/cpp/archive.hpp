@@ -24,6 +24,9 @@ struct PackOpts {
     bool portable = false;
     int jobs = 0;                   // 0 = number of cores
     bool quiet = false;
+    // unpack: compute the one checksum over each whole file even where the
+    // weight coder's part sums have already covered every byte (hz -t).
+    bool sum_whole = false;
     std::string codec;              // forced codec, empty = probe
     bool flat = false;              // single-file archive: the root is invisible on unpack
 };
