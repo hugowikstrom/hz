@@ -1,0 +1,95 @@
+{
+ "korpus": "arkiv",
+ "rabyte": 410833681,
+ "filer": 133,
+ "matningar": {
+  "tar (okomprimerad)": {
+   "packare": "tar (okomprimerad)",
+   "byte": 410972160,
+   "packsek": 0.59,
+   "uppacksek": 0.25,
+   "identisk": true
+  },
+  "tar.gz -6": {
+   "packare": "tar.gz -6",
+   "byte": 398509315,
+   "packsek": 17.96,
+   "uppacksek": 1.84,
+   "identisk": true
+  },
+  "tar.gz -9 (pigz)": {
+   "packare": "tar.gz -9 (pigz)",
+   "byte": 398600889,
+   "packsek": 1.12,
+   "uppacksek": 1.59,
+   "identisk": true
+  },
+  "tar.bz2 -9": {
+   "packare": "tar.bz2 -9",
+   "byte": 403162762,
+   "packsek": 56.3,
+   "uppacksek": 38.87,
+   "identisk": true
+  },
+  "tar.zst -3 (dagens)": {
+   "packare": "tar.zst -3 (dagens)",
+   "byte": 400328455,
+   "packsek": 0.37,
+   "uppacksek": 0.84,
+   "identisk": true
+  },
+  "tar.zst -19 --long": {
+   "packare": "tar.zst -19 --long",
+   "byte": 274067751,
+   "packsek": 47.38,
+   "uppacksek": 0.45,
+   "identisk": true
+  },
+  "tar.zst -22 --ultra": {
+   "packare": "tar.zst -22 --ultra",
+   "byte": 254567277,
+   "packsek": 153.87,
+   "uppacksek": 0.67,
+   "identisk": true
+  },
+  "tar.xz -9e": {
+   "packare": "tar.xz -9e",
+   "byte": 263976648,
+   "packsek": 143.68,
+   "uppacksek": 7.25,
+   "identisk": true
+  },
+  "nvz snabb": {
+   "packare": "nvz snabb",
+   "byte": 345012251,
+   "packsek": 1.56,
+   "uppacksek": 0.8,
+   "identisk": true,
+   "korpus_stabil": true
+  },
+  "nvz normal": {
+   "packare": "nvz normal",
+   "byte": 254287214,
+   "packsek": 152.52,
+   "uppacksek": 1.11,
+   "identisk": true,
+   "korpus_stabil": true
+  },
+  "nvz liten": {
+   "packare": "nvz liten",
+   "byte": 248512199,
+   "packsek": 323.48,
+   "uppacksek": 7.99,
+   "identisk": true,
+   "korpus_stabil": true
+  },
+  "nvz utan knep": {
+   "packare": "nvz utan knep",
+   "byte": 254294568,
+   "packsek": 146.11,
+   "uppacksek": 1.08,
+   "identisk": true,
+   "korpus_stabil": true
+  }
+ }
+}
