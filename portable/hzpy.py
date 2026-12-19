@@ -134,6 +134,8 @@ def decompress(codec, data):
     if codec in ("nvcm", "nvcm-p",      # hzcm, the first context mixer
                  "dvz", "dvz-p",        # DaVinci
                  "agz", "agz-p",        # Argus: DaVinci's models plus a parser
+                 "tsr",                 # the tensor container: zstd inside,
+                                        # and zstd is not in the stdlib
                  "hz", "nvlz"):         # pre-rename alias; the Vulkan codec
         raise NvzError(
             "this archive has a %s block, which only the Linux hz can "

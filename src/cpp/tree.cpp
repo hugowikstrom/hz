@@ -32,6 +32,11 @@ std::string classify(const std::string &path, const u8 *head, size_t n) {
     if (n >= 8 && !memcmp(head, "\x89PNG\r\n\x1a\n", 8)) return "png";
     if (n >= 3 && head[0] == 0xff && head[1] == 0xd8 && head[2] == 0xff) return "jpeg";
     std::string e = extension_of(path);
+    // Model weights. A safetensors file opens with a length and a JSON
+    // header, which the printable-byte test below takes for text, and a
+    // multi-gigabyte tensor then lands in the text class beside the READMEs.
+    if (n >= 4 && !memcmp(head, "GGUF", 4)) return "binar";
+    if (e == ".gguf" || e == ".safetensors") return "binar";
     if (OPAQUE_EXTS.count(e)) return "opak";
     if (TEXT_EXTS.count(e)) return "text";
     // Unknown extension: fewer than one byte in twenty outside the

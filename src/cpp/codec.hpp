@@ -36,7 +36,8 @@ std::string xz_variant(const u8 *d, size_t n);
 // thin lead means the ranking can flip when the whole block is compressed
 // (see the re-check in archive.cpp).
 std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int threads,
-                         bool opaque = false, double *xz_margin = nullptr);
+                         bool opaque = false, double *xz_margin = nullptr,
+                         bool with_tensor = false);
 
 constexpr size_t PROBE_BYTES = 4u << 20;
 

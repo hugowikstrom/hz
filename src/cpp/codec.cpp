@@ -12,6 +12,7 @@
 #include <lzma.h>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
 
 namespace hz {
 namespace {
@@ -616,6 +617,198 @@ Byte agzp_decompress(const u8 *d, size_t n, int threads) {
 
 }  // namespace
 
+// --- tsr: the tensor transform ----------------------------------------------
+// Model weights are arrays of fixed-width floats, and that width is the whole
+// story.  In an IEEE fp16 the high byte carries the sign, the exponent and
+// the top of the mantissa, and across a weight tensor those are tightly
+// clustered; the low byte is mantissa noise.  Interleaved they ruin each
+// other, because every match an LZ matcher could find in the high plane is
+// broken by a random byte in between.  De-interleaving puts each plane next
+// to itself.
+//
+// MEASURED on 256 MiB out of the middle of an fp16 GGUF: 7.261 bits/byte
+// interleaved, against 5.339 for the high plane and 7.996 for the low one.
+// On a Q5_K quantisation of the same model the three figures are 7.914,
+// 7.907 and 7.919 - the quantiser already took that structure, and the
+// transform has to decline rather than charge for nothing.  tsr_stride()
+// is what declines.
+//
+// The transform is a permutation, so it cannot lose data, and the backend is
+// an LZ codec, so the stream stays cheap to decode.  That asymmetry is the
+// entire point of mode `modell`: a context mixer would be smaller and would
+// decode as slowly as it encoded, which is the wrong trade for a file that
+// is written once and read on every load.
+const char TSR_MAGIC[5] = {'T','S','R','P','1'};
+constexpr size_t TSR_HDR   = 5 + 1 + 1 + 1 + 3 * 8; // magic, version, backend, 0, raw, chunk, count
+constexpr size_t TSR_CHUNK = 32u << 20;          // independent unit; a multiple of 8
+constexpr size_t TSR_SNIFF = 1u << 20;           // bytes weighed when picking a stride
+constexpr u8     TSR_VER   = 1;
+constexpr u8     TSR_BE_ZSTD22 = 0;              // backend ids are format constants
+constexpr u8     TSR_BE_XZ9E   = 1;
+
+// Plane p of a stride-s array, then the tail that is not a whole element.
+void tsr_split(const u8 *d, size_t n, int stride, u8 *out) {
+    const size_t rows = n / (size_t)stride;
+    for (int p = 0; p < stride; p++) {
+        u8 *dst = out + (size_t)p * rows;
+        const u8 *src = d + p;
+        for (size_t r = 0; r < rows; r++) dst[r] = src[r * (size_t)stride];
+    }
+    memcpy(out + rows * (size_t)stride, d + rows * (size_t)stride,
+           n - rows * (size_t)stride);
+}
+
+void tsr_join(const u8 *d, size_t n, int stride, u8 *out) {
+    const size_t rows = n / (size_t)stride;
+    for (int p = 0; p < stride; p++) {
+        const u8 *src = d + (size_t)p * rows;
+        u8 *dst = out + p;
+        for (size_t r = 0; r < rows; r++) dst[r * (size_t)stride] = src[r];
+    }
+    memcpy(out + rows * (size_t)stride, d + rows * (size_t)stride,
+           n - rows * (size_t)stride);
+}
+
+// Order-0 entropy, in bits per byte, of every `step`th byte from `off`.
+double tsr_entropy(const u8 *d, size_t n, size_t step, size_t off) {
+    u64 hist[256] = {0};
+    size_t count = 0;
+    for (size_t i = off; i < n; i += step) { hist[d[i]]++; count++; }
+    if (!count) return 8.0;
+    double h = 0.0;
+    for (int i = 0; i < 256; i++)
+        if (hist[i]) {
+            const double q = (double)hist[i] / (double)count;
+            h -= q * std::log2(q);
+        }
+    return h;
+}
+
+// Which element width, if any, is worth de-interleaving for.  Returns 0 when
+// no width pays - quantised weights look the same on every plane, and paying
+// a transform for them would be pure loss.  The margin is deliberately
+// coarse: this decides whether to ASK the backend, and the probe still
+// compares the answer against the untransformed block.
+int tsr_stride(const u8 *d, size_t n) {
+    if (n < 4096) return 0;
+    const size_t look = std::min<size_t>(n, TSR_SNIFF);
+    const size_t off = (n > look) ? ((n - look) / 2) & ~(size_t)3 : 0;
+    const u8 *s = d + off;
+    const double whole = tsr_entropy(s, look, 1, 0);
+    int best = 0;
+    double best_h = whole;
+    for (int stride : {2, 4}) {
+        double sum = 0.0;
+        for (int p = 0; p < stride; p++) sum += tsr_entropy(s, look, stride, p);
+        const double mean = sum / stride;
+        // Two percent of a bit per byte is the smallest gain worth a pass
+        // over the data; below that the backend decides it anyway.
+        if (mean < best_h * 0.98) { best_h = mean; best = stride; }
+    }
+    return best;
+}
+
+// One chunk: a stride byte, then the planes through zstd.  A stride of 1 is
+// an honest "nothing to de-interleave" and still decodes.
+Byte tsr_chunk_pack(const u8 *d, size_t n, int stride) {
+    if (stride <= 0) {
+        // Decided by trial, not by estimate.  The entropy of the planes says
+        // whether a width is plausible; it does not say what an LZ coder
+        // will make of it, and a token stream is the case where the two
+        // disagree.  zstd -3 over the whole chunk at each width is a few
+        // hundred milliseconds beside the seconds zstd -22 is about to
+        // spend, so the chunk is simply packed each way and the smallest
+        // kept - with one percent in hand for leaving the bytes alone,
+        // since an untransformed chunk is one pass cheaper to decode.
+        stride = 1;
+        size_t best = zstd_compress("zstd3", d, n, 1).size();
+        const double bar = (double)best * 0.99;
+        Byte t(n);
+        for (int w : {2, 4}) {
+            if (n < (size_t)w * 64) continue;
+            tsr_split(d, n, w, t.data());
+            const size_t z = zstd_compress("zstd3", t.data(), n, 1).size();
+            if ((double)z < bar && z < best) { best = z; stride = w; }
+        }
+    }
+    Byte planes;
+    const u8 *src = d;
+    if (stride > 1) { planes.resize(n); tsr_split(d, n, stride, planes.data()); src = planes.data(); }
+    Byte body = zstd_compress("zstd22", src, n, 1);
+    Byte out;
+    out.reserve(1 + body.size());
+    out.push_back((u8)stride);
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
+}
+
+// The container cuts the block into independent chunks, and that is not a
+// detail.  hz never splits a file across blocks, so a 16 GiB model is ONE
+// block, and as one zstd frame it packed on one core and unpacked on one
+// core: MEASURED on 256 MiB of fp16, 228 s to pack and 126 MiB/s to unpack.
+// Weights have no redundancy 32 MiB apart for a single frame to exploit, so
+// cutting costs almost nothing in size and buys every core in both
+// directions.
+//
+// The stride is chosen PER CHUNK.  A GGUF file holds tensors of several
+// types - fp16 matrices beside quantised ones beside a metadata header -
+// and tensor data is aligned in the file, so a chunk keeps its phase.  Each
+// chunk therefore declines or accepts the transform on its own evidence,
+// which gets most of what parsing the header would give without trusting a
+// header.
+Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
+    const size_t K = n ? (n + TSR_CHUNK - 1) / TSR_CHUNK : 0;
+    std::vector<Byte> parts(K);
+    shard_parallel(K, threads, [&](size_t i) {
+        const size_t off = i * TSR_CHUNK;
+        parts[i] = tsr_chunk_pack(d + off, std::min(TSR_CHUNK, n - off), stride);
+    });
+    Byte out;
+    out.insert(out.end(), TSR_MAGIC, TSR_MAGIC + 5);
+    out.push_back(TSR_VER);
+    out.push_back(TSR_BE_ZSTD22);
+    out.push_back(0);                             // reserved, must be zero
+    auto u64v = [&](u64 v) { for (int i = 0; i < 8; i++) out.push_back((u8)(v >> (8 * i))); };
+    u64v((u64)n);
+    u64v((u64)TSR_CHUNK);
+    u64v((u64)K);
+    for (const Byte &c : parts) u64v((u64)c.size());
+    for (Byte &c : parts) { out.insert(out.end(), c.begin(), c.end()); Byte().swap(c); }
+    return out;
+}
+
+Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
+    if (n < TSR_HDR || memcmp(d, TSR_MAGIC, 5))
+        throw Error("tsr: broken container");
+    if (d[5] != TSR_VER) throw Error("tsr: unknown container version");
+    if (d[6] != TSR_BE_ZSTD22 || d[7] != 0) throw Error("tsr: unknown backend");
+    size_t i = 8;
+    auto u64v = [&]() { u64 v = 0; for (int k = 0; k < 8; k++) v |= (u64)d[i + k] << (8 * k); i += 8; return v; };
+    const u64 raw = u64v(), chunk = u64v(), K = u64v();
+    if (raw_len && raw != raw_len) throw Error("tsr: length disagrees with the register");
+    if (!chunk || K != (raw + chunk - 1) / chunk || K > (n - i) / 8)
+        throw Error("tsr: implausible chunk table");
+    std::vector<u64> clen(K), coff(K);
+    for (u64 k = 0; k < K; k++) clen[k] = u64v();
+    u64 pos = i;
+    for (u64 k = 0; k < K; k++) {
+        if (clen[k] < 1 || clen[k] > n - pos) throw Error("tsr: chunk lengths overrun the container");
+        coff[k] = pos; pos += clen[k];
+    }
+    if (pos != n) throw Error("tsr: lengths do not match the container");
+    Byte out(raw);
+    shard_parallel(K, threads, [&](size_t k) {
+        const u64 roff = k * chunk, rlen = std::min<u64>(chunk, raw - roff);
+        const int stride = d[coff[k]];
+        if (stride < 1 || stride > 8) throw Error("tsr: implausible element width");
+        Byte planes = zstd_decompress(d + coff[k] + 1, clen[k] - 1, rlen);
+        if (planes.size() != rlen) throw Error("tsr: chunk has the wrong length");
+        if (stride == 1) memcpy(out.data() + roff, planes.data(), rlen);
+        else tsr_join(planes.data(), rlen, stride, out.data() + roff);
+    });
+    return out;
+}
+
 Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
               int concurrent) {
     if (codec == "ra")   return Byte(d, d + n);
@@ -636,6 +829,7 @@ Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
         if (exit_code != 0) throw Error("hzgpu pack: exit status " + std::to_string(exit_code));
         return out;
     }
+    if (codec == "tsr")  return tsr_compress(d, n, threads, 0);
     if (codec.rfind("zstd", 0) == 0) return zstd_compress(codec, d, n, threads);
     throw Error("unknown codec: " + codec);
 }
@@ -657,13 +851,14 @@ Byte decompress(const std::string &codec, const u8 *d, size_t n, u64 raw_len,
         if (exit_code != 0) throw Error("hzgpu unpack: exit status " + std::to_string(exit_code));
         return out;
     }
+    if (codec == "tsr")  return tsr_decompress(d, n, raw_len, threads);
     if (codec.rfind("zstd", 0) == 0) return zstd_decompress(d, n, raw_len);
     throw Error("unknown codec: " + codec);
 }
 
 // --- the probe --------------------------------------------------------------
 std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int threads,
-                         bool opaque, double *xz_margin) {
+                         bool opaque, double *xz_margin, bool with_tensor) {
     (void)threads;
     if (n == 0) return "ra";
 
@@ -677,7 +872,18 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         const size_t parts = 8, part = PROBE_BYTES / parts;
         probe.reserve(PROBE_BYTES);
         for (size_t i = 0; i < parts; i++) {
-            size_t start = i * (n - part) / (parts - 1);
+            // Aligned to eight bytes, which is every element width that
+            // occurs in practice.  An arbitrary start cuts the sample in
+            // the middle of a float, and the concatenation then interleaves
+            // the planes of eight independently phase-shifted arrays: the
+            // high bytes of one part land where the low bytes of the next
+            // are expected, and a stride that is plainly there in the block
+            // is invisible in the sample.  MEASURED on 64 MiB of fp16 GGUF:
+            // unaligned, the probe picked xz at 59 541 679 bytes; aligned,
+            // it picks the tensor transform at 56 347 878 - 5.4 % smaller,
+            // packed faster, and decoded in under a second instead of five.
+            // Alignment costs at most 56 bytes of sample.
+            size_t start = (i * (n - part) / (parts - 1)) & ~(size_t)7;
             probe.insert(probe.end(), d + start, d + start + part);
         }
     }
@@ -698,7 +904,11 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     //   probe's cost with no better answer.
     size_t xb = 0;
     bool j0 = false;
-    if (!opaque) {
+    // Mode `modell` promises a fast decoder, and xz is not one: MEASURED on
+    // 64 MiB of fp16 weights, xz -9e unpacks at 18 MiB/s where zstd unpacks
+    // the same bytes at 300-600.  A mode whose contract is the unpack time
+    // does not get to spend it on two percent of size, so xz is not asked.
+    if (!opaque && !with_tensor) {
         const size_t pbn = std::min<size_t>(pn, 512u << 10);
         const size_t a = xz_compress(probe.data(), pbn, 1, 2).size();
         const size_t b0 = xz_compress(probe.data(), pbn, 1, 0).size();
@@ -709,6 +919,30 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // blocks) zstd stands in; spelled out because `std::min(zb, xb)` with
     // xb == 0 silently made the threshold unbeatable.
     const size_t cheap_ref = xb ? std::min(zb, xb) : zb;
+
+    // The tensor candidate (mode `modell` only).  It is asked FIRST and
+    // separately from the ladder, because it answers a different question:
+    // not "is a stronger model worth it" but "is this block an array of
+    // fixed-width numbers".  tsr_stride() returns 0 when the planes look
+    // alike, which is what quantised weights do, and then nothing is
+    // compressed on spec at all.
+    //
+    // The comparison is against the SAME backend without the transform, so
+    // what is measured is the transform and not zstd -22 versus zstd -19.
+    // That is the only honest way to decide it: if de-interleaving does not
+    // beat leaving the bytes alone, the archive should not carry a
+    // transform it has to undo.
+    if (with_tensor) {
+        const int stride = tsr_stride(probe.data(), pn);
+        if (stride > 0) {
+            const size_t flat = zstd_compress("zstd22", probe.data(), pn, 1).size();
+            const size_t tb = tsr_chunk_pack(probe.data(), pn, stride).size();
+            if (tb < flat && (double)tb < (double)cheap_ref * CM_MARGIN) {
+                if (xz_margin) *xz_margin = 1.0;
+                return "tsr";
+            }
+        }
+    }
     // The context-mixing candidates are the rungs of CM_LADDER.  DaVinci is
     // the dearest of the two that are probed and is measured well under the
     // hzcm it was added above:
@@ -829,6 +1063,15 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // compress the block cheaply for real, and pay for zstd22 only once
     // the cheap pass has proven there is something to collect (report
     // section 4.2).
+    // Everything compressible in mode `modell` goes into the tensor
+    // container, whether or not any chunk ends up de-interleaved.  The
+    // container is what makes one huge file parallel: a block that fell
+    // through to a plain zstd frame here packed on one core for 136 s
+    // (MEASURED, 256 MiB of Q5_K) and would unpack on one core too.  Inside
+    // it every chunk gets zstd's strongest setting - the pack time is the
+    // cheap side of this mode, and the decoder does not care which level
+    // wrote the frame.
+    if (with_tensor) return "tsr";
     if (opaque) return "opak-eskalera";
     if (!xb || (double)xb >= zb * 0.995) return "zstd19";
     return j0 ? "xz9e-j0" : "xz9e";

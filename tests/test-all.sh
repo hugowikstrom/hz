@@ -134,6 +134,78 @@ if HZ_NO_ARGUS=1 "$root/src/hz" pack "$bits/agtree" "$bits/agtree-dv.hz" -q && !
 then pass "agz: HZ_NO_ARGUS=1 keeps DaVinci"
 else fail "agz: HZ_NO_ARGUS=1 was ignored"; fi
 
+# Mode `modell`: arrays of fixed-width numbers, slow to pack, fast to unpack.
+# The weights are synthetic on purpose - a Gaussian in fp16 has exactly the
+# property the transform lives on, a clustered high byte over a noisy low
+# one - and three bytes are appended so the file is NOT a whole number of
+# elements: the tail is where a de-interleave goes wrong first.
+python3 - "$bits" <<'PY'
+import random, struct, sys, pathlib
+out = pathlib.Path(sys.argv[1]); random.seed(20261219)
+w = [random.gauss(0.0, 0.05) for _ in range(1_500_000)]
+(out / 'fp16.bin').write_bytes(struct.pack('<%de' % len(w), *w) + b'\x01\x02\x03')
+(out / 'fp32.bin').write_bytes(struct.pack('<%df' % 400_000, *w[:400_000]) + b'\x09')
+PY
+mkdir -p "$bits/mod" && cp "$bits/fp16.bin" "$bits/fp32.bin" "$bits/mod/" \
+    && : > "$bits/mod/empty" && printf 'x' > "$bits/mod/one"
+hz="$root/src/hz"
+if "$hz" pack "$bits/mod" "$bits/mod.hz" --mode modell -q \
+   && "$hz" unpack "$bits/mod.hz" "$bits/mod.ut" -q \
+   && diff -rq --no-dereference "$bits/mod" "$bits/mod.ut/mod" > /dev/null
+then pass "modell: fp16, fp32, an odd tail, an empty file and one byte restored bit for bit"
+else fail "modell: the tree did not come back"; fi
+
+if "$hz" list "$bits/mod.hz" | grep -q tensor
+then pass "modell: the tensor container was chosen by the probe"
+else fail "modell: the probe did not reach the tensor container"; fi
+
+# The transform has to earn its place against its own backend, not against
+# a weaker one: the same bytes through plain zstd -22 must come out larger.
+mkdir -p "$bits/mod16" && cp "$bits/fp16.bin" "$bits/mod16/"
+"$hz" pack "$bits/mod16" "$bits/m-t.hz" --codec tensor -q
+"$hz" pack "$bits/mod16" "$bits/m-z.hz" --codec zstd22 -q
+ts=$(stat -c%s "$bits/m-t.hz"); zs=$(stat -c%s "$bits/m-z.hz")
+if [ "$ts" -lt "$zs" ]
+then pass "modell: de-interleaved fp16 is smaller than the same zstd -22 flat ($ts < $zs)"
+else fail "modell: the transform did not pay ($ts vs $zs)"; fi
+
+# The contract is a fast decoder, so neither xz nor any context mixer may
+# appear - not even on text, where both would be smaller.
+mkdir -p "$bits/modtext" && cp "$bits/text.txt" "$bits/rows.json" "$bits/modtext/"
+"$hz" pack "$bits/modtext" "$bits/modtext.hz" --mode modell -q
+if "$hz" list "$bits/modtext.hz" | grep -Eq 'xz9e|hzcm|davinci|argus'
+then fail "modell: a slow decoder was chosen"
+else pass "modell: no xz and no context mixer, even on text"; fi
+
+# Noise has no planes.  It must come back, and must not be charged for a
+# transform that found nothing.
+mkdir -p "$bits/modrand" && cp "$bits/random.bin" "$bits/modrand/"
+if "$hz" pack "$bits/modrand" "$bits/modrand.hz" --mode modell -q \
+   && "$hz" unpack "$bits/modrand.hz" "$bits/modrand.ut" -q \
+   && cmp -s "$bits/random.bin" "$bits/modrand.ut/modrand/random.bin" \
+   && [ "$(stat -c%s "$bits/modrand.hz")" -lt 3010000 ]
+then pass "modell: random data restored, and not inflated"
+else fail "modell: random data"; fi
+
+# One thread and many must agree: the chunks are independent, and the answer
+# may not depend on who packed them.
+"$hz" pack "$bits/mod16" "$bits/m-j1.hz" --codec tensor -j 1 -q
+"$hz" unpack "$bits/m-j1.hz" "$bits/m-j1.ut" -j 1 -q
+if [ "$(stat -c%s "$bits/m-j1.hz")" = "$ts" ] && cmp -s "$bits/fp16.bin" "$bits/m-j1.ut/mod16/fp16.bin"
+then pass "modell: -j 1 and -j N write the same size and both restore"
+else fail "modell: the thread count changed the result"; fi
+
+# A flipped byte in the payload must be refused, by the container or by the
+# register's checksum - never handed back as weights.
+python3 - "$bits/m-t.hz" "$bits/m-bad.hz" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); d[len(d) * 3 // 5] ^= 0x40
+open(sys.argv[2], 'wb').write(d)
+PY
+if "$hz" unpack "$bits/m-bad.hz" "$bits/m-bad.ut" -q 2> /dev/null
+then fail "modell: a damaged archive was unpacked without complaint"
+else pass "modell: a damaged tensor container is refused"; fi
+
 jpg="$(find "$root/corpus/foto" -name '*.jpg' 2>/dev/null | head -1)"
 if [ -n "$jpg" ]; then
     if "$root/src/hzjpg" pack < "$jpg" | "$root/src/hzjpg" unpack | cmp -s - "$jpg"

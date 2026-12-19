@@ -67,7 +67,7 @@ percent smaller than the rung below it. A dearer model has to pay for its
 time in bytes.
 .SH SUBCOMMAND FLAGS
 .TP
-.BI \-\-mode " fast|normal|small|gpu"
+.BI \-\-mode " fast|normal|small|modell|gpu"
 .B small
 (the default) produces the smallest archive hZ can make;
 .B normal
@@ -76,8 +76,19 @@ established tool on both size and time on most corpora;
 .B fast
 is deduplication and sorting with zstd \-3, matching a plain
 \fBtar | zstd \-3\fR pipeline in speed.
+.B modell
+(alias
+.BR model )
+is for model weights and training data \(em large arrays of fixed-width
+numbers that are written once and read on every load. It is the one mode
+built around the unpack time: no context mixer and no xz, because both
+decode far slower than they need to here. Blocks go into the tensor
+container, which cuts them into independent 32 MiB chunks packed and
+unpacked on every core, and de-interleaves the bytes of each element
+wherever that makes the chunk smaller \(em on fp16 weights it does, on
+quantised weights it does not, and each chunk decides for itself.
 .TP
-.BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|hzlz"
+.BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|hzlz"
 Force one codec instead of probing. Exists for measurements, and for
 answering the question the probe answers with a margin.
 .B hzcm
@@ -180,6 +191,16 @@ rest.
 Scratch space honors
 .BR TMPDIR .
 .SH ENVIRONMENT
+.TP
+.B HZ_TIMING
+Set to anything and
+.B hz unpack
+prints how long it spent decoding and how long writing and verifying.
+The two are not the same size as one might guess: on a 256 MiB file in
+mode
+.B modell
+the decoder takes about a quarter of a second and the rest is the disk
+and the checksum.
 .TP
 .B HZ_NO_ARGUS
 Set to anything but 0 and the probe stops asking Argus, so a block that

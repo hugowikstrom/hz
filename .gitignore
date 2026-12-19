@@ -17,6 +17,7 @@ corpus/gif/
 corpus/film/
 corpus/arkiv/
 corpus/logg/
+corpus/modell/
 
 # Standardkorpusarna hämtas, de hör inte i repot (211 + 100 MB).
 # Hämta om: se benchmark/standard-corpus.py

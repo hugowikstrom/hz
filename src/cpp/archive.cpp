@@ -64,6 +64,21 @@ std::map<std::string, std::string> mode_codecs(const std::string &mode) {
         return {{"text","probe-gpu"},{"binar","probe-gpu"},{"png-ra","probe-gpu"},
                 {"png-rest","probe-gpu"},{"jpeg-rest","probe-gpu"},{"jpeg-kropp","ra"},
                 {"jpeg","probe"},{"opak","probe"},{"png","probe-gpu"}};
+    if (mode == "modell")
+        // modell: large arrays of fixed-width numbers - model weights, and
+        // anything else shaped like them. The point is the ASYMMETRY. A
+        // context mixer would be smaller here and would decode as slowly as
+        // it encoded, which is the wrong trade for a file written once and
+        // read on every load; so this mode reaches for the tensor transform
+        // and an LZ backend instead, and never for the ladder - nor for xz,
+        // which decodes twenty times slower than zstd. Every class goes
+        // through the same probe: a token dump classifies as binary and a
+        // safetensors file opens with a JSON header, so the class says
+        // little here, and the tensor candidate declines by itself on
+        // anything that is not an array of fixed-width numbers.
+        return {{"text","probe-tensor"},{"binar","probe-tensor"},{"png-ra","probe-tensor"},
+                {"png-rest","probe-tensor"},{"jpeg-rest","probe-tensor"},{"jpeg-kropp","ra"},
+                {"jpeg","probe-tensor"},{"opak","probe-tensor"},{"png","probe-tensor"}};
     // small, the default mode: nvcm wherever it wins the probe. Unfolded
     // image data (png-ra) is too voluminous for nvcm; that class probes
     // zstd/xz.
@@ -314,6 +329,7 @@ std::string display_codec(const std::string &c) {
     if (c == "dvz-p")  return "davinci-p";
     if (c == "agz")    return "argus";
     if (c == "agz-p")  return "argus-p";
+    if (c == "tsr")    return "tensor";
     return c;
 }
 
@@ -325,6 +341,7 @@ std::string canonical_codec(const std::string &c) {
     if (c == "davinci-p") return "dvz-p";
     if (c == "argus")     return "agz";
     if (c == "argus-p")   return "agz-p";
+    if (c == "tensor")    return "tsr";
     return c;
 }
 
@@ -333,6 +350,7 @@ std::string canonical_mode(const std::string &mode) {
     if (mode == "normal")                    return "normal";
     if (mode == "small"  || mode == "liten") return "small";
     if (mode == "gpu")                       return "gpu";
+    if (mode == "modell" || mode == "model")  return "modell";
     return "";
 }
 
@@ -640,7 +658,8 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             double m = 1.0;
             std::string chosen = choose_codec(b.raw.data(), b.raw.size(), cod == "probe-cm",
                                               cod == "probe-gpu", per_block,
-                                              b.b.cls == "opak", &m);
+                                              b.b.cls == "opak", &m,
+                                              cod == "probe-tensor");
             answers[i] = {chosen, m};
         });
         for (size_t i = 0; i < firsts.size(); i++)
@@ -656,7 +675,8 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             if (it != probe_answer.end()) { cod = it->second.first; margin = it->second.second; }
             else cod = choose_codec(b.raw.data(), b.raw.size(), cod == "probe-cm",
                                     cod == "probe-gpu", per_block,
-                                    b.b.cls == "opak", &margin);
+                                    b.b.cls == "opak", &margin,
+                                    cod == "probe-tensor");
         }
         // Portable archives may only write {ra, xz9e, xz9e-j0}: what a
         // pure-stdlib Python reader can decode (the lzma module). The probe
@@ -898,6 +918,17 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
             { fclose(f); throw Error("the archive is truncated"); }
     }
     fclose(f);
+    // HZ_TIMING=1 prints where an unpack spent its time, one line per phase.
+    // Mode `modell` is sold on this number, and a number that is sold has to
+    // be inspectable: the first measurement put most of it outside the
+    // decoder, where nobody had been looking.
+    const bool timing = getenv("HZ_TIMING") != nullptr;
+    auto lap = [&, last = std::chrono::steady_clock::now()](const char *what) mutable {
+        auto now = std::chrono::steady_clock::now();
+        if (timing) fprintf(stderr, "  timing %-8s %7.3f s\n", what,
+                            std::chrono::duration<double>(now - last).count());
+        last = now;
+    };
     // Blocks already run one per thread here, so each block's own shard
     // pool gets what is left of the budget — with one block and -j 24
     // that is 24 shards, with 24 blocks it is one shard each. Without
@@ -911,6 +942,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
             throw Error("block " + std::to_string(i) + ": wrong length after decompression");
         Byte().swap(packed[i]);
     });
+    lap("decode");
 
     // Directories first, in order, so everything has somewhere to go.
     for (const Entry &p : reg.entries) {
@@ -955,15 +987,28 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                                                 : jpeg_rebuild(rest, body);
                 data = whole.data(); len = whole.size();
             }
-            write_file(s, data, len);
             // The check is not free, but an archive that silently hands out
             // wrong bytes is worse than one that is slow.
+            //
+            // Writing and verifying read the same bytes and wait on
+            // different things - the page cache and the CPU - so on a large
+            // file they run side by side. Below 8 MiB a thread costs more
+            // than it saves, and the file loop is already parallel.
             u8 h[16];
-            blake2b128(data, len, h);
+            if (len >= (8u << 20)) {
+                std::thread hasher([&] { blake2b128(data, len, h); });
+                try { write_file(s, data, len); }
+                catch (...) { hasher.join(); throw; }
+                hasher.join();
+            } else {
+                write_file(s, data, len);
+                blake2b128(data, len, h);
+            }
             if (memcmp(h, ob.hash, reg.hash_len)) throw Error(s + ": content does not match the register");
             set_metadata(s, p.mode, p.mtime_ns, false);
         }
     });
+    lap("write");
     // Directory times last: writing into a directory changes its mtime.
     for (auto it = reg.entries.rbegin(); it != reg.entries.rend(); ++it) {
         if (it->kind != Kind::Dir) continue;
