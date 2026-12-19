@@ -229,7 +229,9 @@ if same_block "$bits/tok.hz" "$bits/tok-j1.hz"
 then pass "modell: the rank table does not depend on the thread count (blocks identical)"
 else fail "modell: -j 1 and -j N wrote different token archives"; fi
 "$hz" pack "$bits/mod16" "$bits/m-nr.hz" --codec tensor -q; HZ_NO_RANKS=1 "$hz" pack "$bits/mod16" "$bits/m-nr2.hz" --codec tensor -q
-if [ "$(stat -c%s "$bits/m-nr.hz")" -le "$(stat -c%s "$bits/m-nr2.hz")" ]
+# (Sixteen bytes of slack: the two registers carry their own timestamps and
+# may pack a byte apart, which is not what is being asked.)
+if [ "$(stat -c%s "$bits/m-nr.hz")" -le $(( $(stat -c%s "$bits/m-nr2.hz") + 16 )) ]
 then pass "modell: the rank table never makes weights larger"
 else fail "modell: weights grew with the rank table on"; fi
 
@@ -319,6 +321,33 @@ if "$hz" pack "$bits/modmix" "$bits/mix.hz" --mode modell -q \
    && "$hz" unpack "$bits/mix.hz" "$bits/mix.ut" -q && diff -r "$bits/modmix" "$bits/mix.ut/modmix" > /dev/null
 then pass "weights: a GGUF among other files in mode modell, all restored"
 else fail "weights: the mixed tree did not come back"; fi
+# The same file as a block of its own, packed from a map and written out a
+# window of parts at a time: what a model larger than memory goes through.
+# HZ_ALONE_FROM brings the 256 MiB threshold down to a file a test can make.
+if HZ_ALONE_FROM=100000 "$hz" pack "$bits/modgg" "$bits/gg-str.hz" --mode modell -q \
+   && same_block "$bits/gg.hz" "$bits/gg-str.hz" \
+   && HZ_ALONE_FROM=100000 "$hz" unpack "$bits/gg-str.hz" "$bits/ggs.ut" -q \
+   && HZ_ALONE_FROM=100000 "$hz" unpack "$bits/gg-str.hz" "$bits/ggs1.ut" -j 1 -q \
+   && cmp -s "$bits/modgg/m.gguf" "$bits/ggs.ut/modgg/m.gguf" \
+   && cmp -s "$bits/modgg/m.gguf" "$bits/ggs1.ut/modgg/m.gguf" \
+   && "$hz" unpack "$bits/gg-str.hz" "$bits/ggs2.ut" -q && cmp -s "$bits/modgg/m.gguf" "$bits/ggs2.ut/modgg/m.gguf"
+then pass "weights: streamed to and from the archive, the same block and the same file"
+else fail "weights: the streaming path disagrees with the one in memory"; fi
+if HZ_ALONE_FROM=100000 "$hz" pack "$bits/modmix" "$bits/mix-str.hz" --mode modell -q \
+   && HZ_ALONE_FROM=100000 "$hz" unpack "$bits/mix-str.hz" "$bits/mixs.ut" -q \
+   && diff -r "$bits/modmix" "$bits/mixs.ut/modmix" > /dev/null
+then pass "weights: large files as blocks of their own beside small ones, all restored"
+else fail "weights: the mixed tree did not come back through the streaming path"; fi
+# A streamed unpack that fails must not leave half a model behind.
+python3 - "$bits/gg-str.hz" "$bits/gg-strbad.hz" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); d[len(d) * 6 // 10] ^= 0x41
+open(sys.argv[2], 'wb').write(d)
+PY
+if ! HZ_ALONE_FROM=100000 "$hz" unpack "$bits/gg-strbad.hz" "$bits/ggsb.ut" -q 2>/dev/null \
+   && [ ! -e "$bits/ggsb.ut/modgg/m.gguf" ]
+then pass "weights: a damaged archive refused mid-stream leaves no partial file"
+else fail "weights: a damaged streamed archive was accepted or left a partial file"; fi
 # Damage anywhere in the archive is an error message: never a crash, never
 # a hang, and never weights that are not the ones that went in.
 bad=0

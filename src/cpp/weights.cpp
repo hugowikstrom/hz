@@ -67,6 +67,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -1245,18 +1246,30 @@ void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
                        const std::function<void(const u8 *, size_t)> &sink) {
     std::vector<WRow> rows;
     wts_rows(d, n, raw_len, rows);
+    // Two buffers: while one window is being handed on - written and
+    // summed, which waits on the disk - the next is already being decoded
+    // into the other.  The sink still sees the bytes in order, one call at
+    // a time.
     const size_t win = (size_t)std::max(1, threads);
-    Byte buf;
-    for (size_t base = 0; base < rows.size(); base += win) {
-        const size_t cnt = std::min(win, rows.size() - base);
-        const u64 from = rows[base].at, upto = rows[base + cnt - 1].at + rows[base + cnt - 1].raw;
-        buf.resize((size_t)(upto - from));
-        wts_parallel(cnt, threads, [&](size_t i) {
-            const WRow &w = rows[base + i];
-            wts_part_unpack(w.kind, d + w.off, (size_t)w.len, buf.data() + (w.at - from), (size_t)w.raw);
-        });
-        sink(buf.data(), buf.size());
-    }
+    Byte buf[2]; std::thread out; std::exception_ptr failed; int turn = 0;
+    auto settle = [&] { if (out.joinable()) out.join(); if (failed) std::rethrow_exception(failed); };
+    try {
+        for (size_t base = 0; base < rows.size(); base += win, turn ^= 1) {
+            const size_t cnt = std::min(win, rows.size() - base);
+            const u64 from = rows[base].at, upto = rows[base + cnt - 1].at + rows[base + cnt - 1].raw;
+            Byte &b = buf[turn];
+            b.resize((size_t)(upto - from));
+            wts_parallel(cnt, threads, [&](size_t i) {
+                const WRow &w = rows[base + i];
+                wts_part_unpack(w.kind, d + w.off, (size_t)w.len, b.data() + (w.at - from), (size_t)w.raw);
+            });
+            settle();
+            out = std::thread([&sink, &failed, &b] {
+                try { sink(b.data(), b.size()); } catch (...) { failed = std::current_exception(); }
+            });
+        }
+        settle();
+    } catch (...) { if (out.joinable()) out.join(); throw; }
 }
 
 }  // namespace hz

@@ -399,6 +399,24 @@ Register read_register(const std::string &archive) {
     throw Error("unknown register format");
 }
 
+// Files from MAP_FROM up are hashed through a map rather than a copy.  In
+// mode `modell` a file from 256 MiB up is a block of its own, which a
+// GGUF file is then packed from and unpacked to without ever being whole in
+// memory.  Both are packer policy; the reader goes by the register.
+//
+// HZ_ALONE_FROM=BYTES moves the second threshold, for the tests: the path
+// has to be exercised by a file a test suite can afford to make.
+const u64 MAP_FROM   = (u64)64 << 20;
+u64 alone_from() {
+    static const u64 v = [] {
+        const char *e = getenv("HZ_ALONE_FROM");
+        const u64 n = e ? strtoull(e, nullptr, 10) : 0;
+        return n ? n : (u64)256 << 20;
+    }();
+    return v;
+}
+
+
 // ----------------------------------------------------------------------------
 // Packing
 // ----------------------------------------------------------------------------
@@ -428,6 +446,15 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     std::vector<std::array<u8,16>> hashes(file_index.size());
     parallel_for(file_index.size(), jobs, [&](size_t k) {
         const Entry &p = entries[file_index[k]];
+        // A large file is mapped, not read: what a map holds is page cache
+        // the kernel can take back, and a model file may be larger than
+        // the memory it is packed in.
+        if (p.size >= MAP_FROM) {
+            Mapped m(root + "/" + p.path);
+            blake2b128(m.p, m.n, hashes[k].data());
+            classes[k] = classify(p.path, m.p, m.n);
+            return;
+        }
         Byte d = read_file(root + "/" + p.path);
         blake2b128(d.data(), d.size(), hashes[k].data());
         classes[k] = classify(p.path, d.data(), d.size());
@@ -514,7 +541,13 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // Transforms run in rounds of `jobs` so the sort order survives and
     // memory stays bounded: an unfolded PNG can be a hundred times its file
     // size, and 24 of those in flight fills the machine.
-    struct Building { Block b; Byte raw; };
+    // A block's bytes are either gathered in `raw` or, for one large file
+    // in mode `modell`, mapped straight from the file (see `alone` below).
+    struct Building {
+        Block b; Byte raw; Mapped map;
+        const u8 *data() const { return map.p ? map.p : raw.data(); }
+        size_t size() const { return map.p ? map.n : raw.size(); }
+    };
     std::vector<Building> blocks;
     std::map<std::string, size_t> open;
     // Opaque blocks are not split at 192 MiB. The cap exists for
@@ -587,12 +620,23 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
 
     int png_done = 0, png_all = 0, jpeg_done = 0, jpeg_all = 0;
     const bool do_transform = o.transform && !o.portable;
+    // In mode `modell` a large file is a block of its own, mapped and never
+    // copied.  Model files are the reason: they run to tens of gigabytes,
+    // and a packer that holds the file, its block and its packed form at
+    // once needs three times the file in memory.  A GGUF block of this kind
+    // is then packed a window of parts at a time straight into the archive
+    // (wts_compress_to), so that what the pack needs is the window.
+    auto alone = [&](const Object &ob) {
+        return o.mode == "modell" && ob.size >= alone_from()
+            && !(do_transform && (ob.cls == "png" || ob.cls == "jpeg"));
+    };
     for (size_t start = 0; start < objects.size(); start += (size_t)jobs) {
         size_t count = std::min<size_t>((size_t)jobs, objects.size() - start);
         std::vector<std::optional<Unfolded>> result(count);
         std::vector<Byte> raw(count);
         parallel_for(count, jobs, [&](size_t k) {
             Object &ob = objects[start + k];
+            if (alone(ob)) return;
             Byte d = read_file(root + "/" + ob.source);
             if (d.size() != ob.size) throw Error(ob.source + ": file changed during packing");
             if (do_transform && ob.cls == "png")
@@ -603,6 +647,18 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         });
         for (size_t k = 0; k < count; k++) {
             Object &ob = objects[start + k];
+            if (alone(ob)) {
+                Building nb;
+                const std::string cls = o.class_blocks ? ob.cls : std::string("blandat");
+                nb.b.index = (u32)blocks.size();
+                nb.b.cls = cls;
+                nb.b.codec = codecs.count(cls) ? codecs[cls] : "probe";
+                nb.map = Mapped(root + "/" + ob.source);
+                if (nb.map.n != ob.size) throw Error(ob.source + ": file changed during packing");
+                ob.blk = nb.b.index; ob.off = 0; ob.len = nb.map.n;
+                blocks.push_back(std::move(nb));
+                continue;
+            }
             if (ob.cls == "png") png_all++;
             if (ob.cls == "jpeg") jpeg_all++;
             if (result[k]) {
@@ -620,11 +676,12 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     }
     if (do_transform && png_all)  say(strf("  png: %d/%d transformed", png_done, png_all));
     if (do_transform && jpeg_all) say(strf("  jpeg: %d/%d transformed", jpeg_done, jpeg_all));
-    for (Building &b : blocks) b.b.raw_len = b.raw.size();
+    for (Building &b : blocks) b.b.raw_len = b.size();
     say(strf("  %zu blocks", blocks.size()));
 
     // --- 5. compress the blocks -----------------------------------------------
     std::vector<Byte> packed(blocks.size());
+    std::vector<char> streamed(blocks.size(), 0);
     int per_block = std::max(1, jobs / std::max<int>(1, (int)blocks.size()));
     const int concurrent = std::min<int>((int)blocks.size(), jobs);
 
@@ -658,7 +715,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             Building &b = blocks[firsts[i]];
             const std::string cod = o.codec.empty() ? b.b.codec : o.codec;
             double m = 1.0;
-            std::string chosen = choose_codec(b.raw.data(), b.raw.size(), cod == "probe-cm",
+            std::string chosen = choose_codec(b.data(), b.size(), cod == "probe-cm",
                                               cod == "probe-gpu", per_block,
                                               b.b.cls == "opak", &m,
                                               cod == "probe-tensor");
@@ -676,7 +733,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         if (cod.rfind("probe", 0) == 0) {
             auto it = probe_answer.find(b.b.cls);
             if (it != probe_answer.end()) { cod = it->second.first; margin = it->second.second; }
-            else cod = choose_codec(b.raw.data(), b.raw.size(), cod == "probe-cm",
+            else cod = choose_codec(b.data(), b.size(), cod == "probe-cm",
                                     cod == "probe-gpu", per_block,
                                     b.b.cls == "opak", &margin,
                                     cod == "probe-tensor");
@@ -693,7 +750,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // part by part, so nothing is lost by asking it first.  Only a
         // probed answer is revised - a forced --codec is what it says.
         if (o.codec.empty() && tensor_probe) {
-            if (wts_wants(b.raw.data(), b.raw.size())) cod = "wts";
+            if (wts_wants(b.data(), b.size())) cod = "wts";
             else if (cod == "wts") cod = "tsr";
         }
         // Portable archives may only write {ra, xz9e, xz9e-j0}: what a
@@ -703,7 +760,10 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // variant settled on a sample. Deliberately slower and sometimes
         // larger: portability is the point, see PackOpts.
         if (o.portable && cod != "ra" && cod.rfind("xz9e", 0) != 0)
-            cod = xz_variant(b.raw.data(), b.raw.size());
+            cod = xz_variant(b.data(), b.size());
+        // A mapped block for the weight coder is not packed here but while
+        // the archive is written, part by part: see step 6.
+        if (b.map.p && cod == "wts") { b.b.codec = cod; streamed[k] = 1; return; }
         // nvcm is single-threaded per stream, which made it the whole price
         // of mode `small` on text in both directions. Blocks holding at
         // least two shards are upgraded to nvcm-p: the same model in
@@ -721,11 +781,11 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // honest half of the trade — a second shard starts from a cold
         // model — and it is the same trade the >= 64 MiB blocks have been
         // making since 2026-11-19.
-        if (cod == "nvcm" && o.codec.empty() && b.raw.size() > SHARD_BYTES)
+        if (cod == "nvcm" && o.codec.empty() && b.size() > SHARD_BYTES)
             cod = "nvcm-p";
-        if (cod == "dvz" && b.raw.size() > SHARD_BYTES)
+        if (cod == "dvz" && b.size() > SHARD_BYTES)
             cod = "dvz-p";
-        if (cod == "agz" && b.raw.size() > SHARD_BYTES)
+        if (cod == "agz" && b.size() > SHARD_BYTES)
             cod = "agz-p";
         if (cod == "opak-eskalera") {
             // Two questions, and the first one must be cheap.
@@ -749,12 +809,12 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             // zstd3L — the same level with long-distance matching, 27.6 %
             // in the same 725 ms.
             cod = "zstd3L";
-            packed[k] = compress(cod, b.raw.data(), b.raw.size(), per_block, concurrent);
-            if ((double)packed[k].size() < (double)b.raw.size() * 0.90) {
+            packed[k] = compress(cod, b.data(), b.size(), per_block, concurrent);
+            if ((double)packed[k].size() < (double)b.size() * 0.90) {
                 // Similarity between files exists, so the window decides:
                 // zstd -22 with its 2 GiB window is the right candidate;
                 // zstd -19 is dominated and skipped.
-                Byte costly = compress("zstd22", b.raw.data(), b.raw.size(), per_block, concurrent);
+                Byte costly = compress("zstd22", b.data(), b.size(), per_block, concurrent);
                 if (costly.size() < packed[k].size()) {
                     packed[k] = std::move(costly);
                     cod = "zstd22";
@@ -766,8 +826,8 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 // full extra compression, worth 2.3 % on the archive corpus
                 // — affordable only in the mode that exists to be smallest.
                 if (o.mode == "small" && !o.portable) {
-                    std::string variant = xz_variant(b.raw.data(), b.raw.size());
-                    Byte lz = compress(variant, b.raw.data(), b.raw.size(), per_block, concurrent);
+                    std::string variant = xz_variant(b.data(), b.size());
+                    Byte lz = compress(variant, b.data(), b.size(), per_block, concurrent);
                     if (lz.size() < packed[k].size()) {
                         packed[k] = std::move(lz);
                         cod = variant;
@@ -778,7 +838,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 // takes the per-mille and is both cheaper and better than
                 // zstd -22 on such data (film: 557 863 118 bytes in 56 s
                 // vs 557 873 791 in 264 s).
-                Byte z19 = compress("zstd19", b.raw.data(), b.raw.size(), per_block, concurrent);
+                Byte z19 = compress("zstd19", b.data(), b.size(), per_block, concurrent);
                 if (z19.size() < packed[k].size()) {
                     packed[k] = std::move(z19);
                     cod = "zstd19";
@@ -786,19 +846,19 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             }
             // A portable archive must not keep a zstd block even here.
             if (o.portable && cod.rfind("zstd", 0) == 0) {
-                std::string variant = xz_variant(b.raw.data(), b.raw.size());
-                Byte lz = compress(variant, b.raw.data(), b.raw.size(), per_block, concurrent);
-                u64 raw_n = b.raw.size();
+                std::string variant = xz_variant(b.data(), b.size());
+                Byte lz = compress(variant, b.data(), b.size(), per_block, concurrent);
+                u64 raw_n = b.size();
                 if (lz.size() < raw_n) { packed[k] = std::move(lz); cod = variant; }
-                else { packed[k] = std::move(b.raw); cod = "ra"; }
+                else { if (b.map.p) packed[k].assign(b.data(), b.data() + b.size()); else packed[k] = std::move(b.raw); cod = "ra"; }
             }
         } else if (cod == "ra") {
             // Move the block instead of copying it: the film corpus is
             // 537 MB that was otherwise memcpy'd for nothing, with a
             // matching memory peak.
-            packed[k] = std::move(b.raw);
+            if (b.map.p) packed[k].assign(b.data(), b.data() + b.size()); else packed[k] = std::move(b.raw);
         } else {
-            packed[k] = compress(cod, b.raw.data(), b.raw.size(), per_block, concurrent);
+            packed[k] = compress(cod, b.data(), b.size(), per_block, concurrent);
             // The sample has a blind spot that costs percent. The probe
             // takes 4 MiB as eight disjoint pieces of the block — the right
             // construction for seeing what the data is, but it tears apart
@@ -826,9 +886,9 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             // was under one percent. The threshold stands at eight percent,
             // with margin on the safe side.
             if (o.mode == "small" && !o.portable && cod.rfind("xz9e", 0) != 0 && cod != "ra"
-                && margin < 0.08 && b.raw.size() > (16u << 20)) {
-                std::string variant = xz_variant(b.raw.data(), b.raw.size());
-                Byte lz = compress(variant, b.raw.data(), b.raw.size(), per_block, concurrent);
+                && margin < 0.08 && b.size() > (16u << 20)) {
+                std::string variant = xz_variant(b.data(), b.size());
+                Byte lz = compress(variant, b.data(), b.size(), per_block, concurrent);
                 if (lz.size() < packed[k].size()) {
                     packed[k] = std::move(lz);
                     cod = variant;
@@ -837,6 +897,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         }
         b.b.codec = cod;
         Byte().swap(b.raw);
+        b.map = Mapped();
     });
 
     // --- 6. write the archive -------------------------------------------------
@@ -854,6 +915,12 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     u64 pos = sizeof MAGIC;
     for (size_t k = 0; k < blocks.size(); k++) {
         blocks[k].b.off = pos;
+        if (streamed[k]) {
+            blocks[k].b.clen = wts_compress_to(blocks[k].data(), blocks[k].size(), wts_pack_threads(jobs), out, archive);
+            blocks[k].map = Mapped();
+            pos += blocks[k].b.clen;
+            continue;
+        }
         blocks[k].b.clen = packed[k].size();
         write_checked(out, packed[k].data(), packed[k].size(), archive);
         pos += packed[k].size();
@@ -928,8 +995,33 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     std::vector<Byte> block_data(reg.blocks.size());
     FILE *f = fopen(archive.c_str(), "rb");
     if (!f) throw Error(archive + ": cannot open");
+    // A large block of the weight coder that is one whole file is not
+    // unpacked into memory at all: its file is written a window of parts at
+    // a time, straight from the mapped archive (the mirror of `alone` in
+    // pack).  Which blocks those are is read off the register.
+    std::vector<char> streamed(reg.blocks.size(), 0);
+    {
+        std::vector<int> users(reg.blocks.size(), 0); std::vector<char> whole(reg.blocks.size(), 0);
+        for (const Object &ob : reg.objects) {
+            if (ob.blk < reg.blocks.size()) {
+                users[ob.blk]++;
+                whole[ob.blk] = ob.transform.empty() && ob.off == 0 && ob.len == reg.blocks[ob.blk].raw_len;
+            }
+            if (!ob.transform.empty() && ob.rblk < reg.blocks.size()) users[ob.rblk] += 2;
+        }
+        for (size_t i = 0; i < reg.blocks.size(); i++)
+            streamed[i] = reg.blocks[i].codec == "wts" && reg.blocks[i].raw_len >= alone_from() && users[i] == 1 && whole[i];
+    }
+    Mapped mapped_archive;
+    if (std::find(streamed.begin(), streamed.end(), (char)1) != streamed.end()) {
+        mapped_archive = Mapped(archive);
+        for (size_t i = 0; i < reg.blocks.size(); i++)
+            if (streamed[i] && (reg.blocks[i].off > mapped_archive.n || reg.blocks[i].clen > mapped_archive.n - reg.blocks[i].off))
+                { fclose(f); throw Error("the archive is truncated"); }
+    }
     std::vector<Byte> packed(reg.blocks.size());
     for (size_t i = 0; i < reg.blocks.size(); i++) {
+        if (streamed[i]) continue;
         packed[i].resize(reg.blocks[i].clen);
         if (fseeko(f, (off_t)reg.blocks[i].off, SEEK_SET) != 0 ||
             fread(packed[i].data(), 1, packed[i].size(), f) != packed[i].size())
@@ -953,6 +1045,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // the division a -j 1 unpack still spawned a pool per block.
     const int per_block_un = std::max(1, jobs / std::max<int>(1, (int)reg.blocks.size()));
     parallel_for(reg.blocks.size(), jobs, [&](size_t i) {
+        if (streamed[i]) return;
         block_data[i] = decompress(reg.blocks[i].codec, packed[i].data(),
                                    packed[i].size(), reg.blocks[i].raw_len,
                                    per_block_un);
@@ -988,6 +1081,28 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         } else if (p.kind == Kind::File) {
             if (p.obj < 0 || (size_t)p.obj >= reg.objects.size()) throw Error(s + ": entry points wrong");
             const Object &ob = reg.objects[(size_t)p.obj];
+            if (ob.blk < streamed.size() && streamed[ob.blk]) {
+                const Block &bl = reg.blocks[ob.blk];
+                FILE *wf = fopen(s.c_str(), "wb");
+                if (!wf) throw Error(s + ": cannot write");
+                Blake2b sum;
+                try {
+                    wts_decompress_to(mapped_archive.p + bl.off, (size_t)bl.clen, bl.raw_len, jobs,
+                                      [&](const u8 *d, size_t n) {
+                        // Writing and summing wait on different things, as
+                        // below: side by side.
+                        std::thread hasher([&] { sum.update(d, n); });
+                        try { write_checked(wf, d, n, s); }
+                        catch (...) { hasher.join(); throw; }
+                        hasher.join();
+                    });
+                } catch (...) { fclose(wf); unlink(s.c_str()); throw; }   // half a model is worse than none
+                close_checked(wf, s, true);
+                u8 h[16]; sum.final(h);
+                if (memcmp(h, ob.hash, reg.hash_len)) { unlink(s.c_str()); throw Error(s + ": content does not match the register"); }
+                set_metadata(s, p.mode, p.mtime_ns, false);
+                return;
+            }
             const Byte &b = block_data[ob.blk];
             if (ob.off + ob.len > b.size()) throw Error(s + ": object lies outside its block");
             Byte whole;
@@ -1022,7 +1137,10 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                 write_file(s, data, len);
                 blake2b128(data, len, h);
             }
-            if (memcmp(h, ob.hash, reg.hash_len)) throw Error(s + ": content does not match the register");
+            // A file that failed its check is removed, as gzip removes
+            // the output of a stream that failed its CRC: what is left on
+            // disk after an error should not look like the file.
+            if (memcmp(h, ob.hash, reg.hash_len)) { unlink(s.c_str()); throw Error(s + ": content does not match the register"); }
             set_metadata(s, p.mode, p.mtime_ns, false);
         }
     });
