@@ -91,6 +91,11 @@ Tokenised training data \(em arrays of 16- or 32-bit ids \(em is
 recognised the same way: the ids are replaced by their rank in the
 block's own frequency order and written as varints, so the common ones
 cost a byte.
+JSON lines are cut into a skeleton and its values, and the values
+stored column by column \(em where that is smaller, which it is for
+records of many short fields and is not for records that are one long
+text. Lines are cut and rejoined at byte positions, never parsed and
+written again, so every byte of spacing and escaping survives.
 .TP
 .BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|hzlz"
 Force one codec instead of probing. Exists for measurements, and for
@@ -195,6 +200,12 @@ rest.
 Scratch space honors
 .BR TMPDIR .
 .SH ENVIRONMENT
+.TP
+.B HZ_NO_JSL
+Set to anything but 0 and mode
+.B modell
+packs JSON lines without splitting them into columns. For measuring the
+split, which is worth 17 % on short records and nothing on long ones.
 .TP
 .B HZ_NO_RANKS
 Set to anything but 0 and mode

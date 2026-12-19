@@ -191,8 +191,12 @@ else fail "modell: random data"; fi
 # may not depend on who packed them.
 "$hz" pack "$bits/mod16" "$bits/m-j1.hz" --codec tensor -j 1 -q
 "$hz" unpack "$bits/m-j1.hz" "$bits/m-j1.ut" -j 1 -q
-if [ "$(stat -c%s "$bits/m-j1.hz")" = "$ts" ] && cmp -s "$bits/fp16.bin" "$bits/m-j1.ut/mod16/fp16.bin"
-then pass "modell: -j 1 and -j N write the same size and both restore"
+# The register at an archive's tail is not the same from one pack to the
+# next - a few bytes of it move - so "the same" is asked of the block:
+# everything but the last 4 kB.
+same_block() { cmp -s -n $(( $(stat -c%s "$1") - 4096 )) "$1" "$2"; }
+if same_block "$bits/m-t.hz" "$bits/m-j1.hz" && cmp -s "$bits/fp16.bin" "$bits/m-j1.ut/mod16/fp16.bin"
+then pass "modell: -j 1 and -j N write the same block and both restore"
 else fail "modell: the thread count changed the result"; fi
 
 # Token ids: a Zipf draw over a shuffled vocabulary, so the common ids are
@@ -221,15 +225,44 @@ else fail "modell: token ids did not come back"; fi
 if [ "$ks" -lt $((fs * 95 / 100)) ]
 then pass "modell: rank-coded ids are at least 5 % under the same container flat ($ks < $fs)"
 else fail "modell: rank coding did not pay ($ks vs $fs)"; fi
-# The register at the tail differs between any two packs of the same tree,
-# so the comparison is of the block: everything but the last 4 kB.
-if [ "$ks" = "$(stat -c%s "$bits/tok-j1.hz")" ] && cmp -s -n $((ks - 4096)) "$bits/tok.hz" "$bits/tok-j1.hz"
+if same_block "$bits/tok.hz" "$bits/tok-j1.hz"
 then pass "modell: the rank table does not depend on the thread count (blocks identical)"
 else fail "modell: -j 1 and -j N wrote different token archives"; fi
 "$hz" pack "$bits/mod16" "$bits/m-nr.hz" --codec tensor -q; HZ_NO_RANKS=1 "$hz" pack "$bits/mod16" "$bits/m-nr2.hz" --codec tensor -q
 if [ "$(stat -c%s "$bits/m-nr.hz")" -le "$(stat -c%s "$bits/m-nr2.hz")" ]
 then pass "modell: the rank table never makes weights larger"
 else fail "modell: weights grew with the rank table on"; fi
+
+# JSON lines.  The records are regular; the lines between them are not, and
+# those are the test: escaped quotes and backslashes, a colon and a brace
+# inside a string, nested objects, arrays of objects, spacing that differs
+# from line to line, an empty line, a line that is not JSON at all, CRLF, a
+# NUL byte, a truncated record - and no newline at the end of the file.
+python3 - "$bits" <<'PY'
+import json, random, sys, pathlib
+random.seed(20261219)
+words = 'the of and to in is that for model token weight layer loss batch epoch data'.split()
+L = []
+for i in range(40_000):
+    L.append(json.dumps({'id': 'r-%07d' % i, 'q': ' '.join(random.choices(words, k=random.randint(3, 30))),
+        'lang': random.choice(['en', 'sv', 'de']), 'score': round(random.random(), 4),
+        'ts': 1760000000 + i * 37, 'meta': {'split': 'train', 'ok': random.random() < 0.9}}))
+    if i % 997 == 0:
+        L += ['{"a":"quote \\" and \\\\","b":"colon: brace} [","c":[{"x":1},{"y":"]"}]}',
+              '{ "a" : 1 , "b" :   null}', '', 'not json at all: {', '{"a":"cr"}\r',
+              '{"a":"nul\x00byte"}', '{"a":"cut', '{}', '{"k":{"k":{"k":[]}}}', '[1,2,3]']
+(pathlib.Path(sys.argv[1]) / 'rows.jsonl').write_bytes('\n'.join(L).encode() + b'\n{"last":"no newline"}')
+PY
+mkdir -p "$bits/modjsl" && cp "$bits/rows.jsonl" "$bits/modjsl/"
+"$hz" pack "$bits/modjsl" "$bits/jsl.hz" --mode modell -q
+HZ_NO_JSL=1 "$hz" pack "$bits/modjsl" "$bits/jsl-flat.hz" --mode modell -q
+js=$(stat -c%s "$bits/jsl.hz"); jf=$(stat -c%s "$bits/jsl-flat.hz")
+if "$hz" unpack "$bits/jsl.hz" "$bits/jsl.ut" -q && cmp -s "$bits/rows.jsonl" "$bits/jsl.ut/modjsl/rows.jsonl"
+then pass "modell: JSON lines restored bit for bit, the irregular lines included"
+else fail "modell: JSON lines did not come back"; fi
+if [ "$js" -lt $((jf * 95 / 100)) ]
+then pass "modell: columns are at least 5 % under the same container flat ($js < $jf)"
+else fail "modell: the column split did not pay ($js vs $jf)"; fi
 
 # A flipped byte in the payload must be refused, by the container or by the
 # register's checksum - never handed back as weights.

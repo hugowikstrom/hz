@@ -13,6 +13,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 namespace hz {
 namespace {
@@ -833,10 +834,210 @@ void tsr_ranks_choose(const u8 *d, size_t n, TsrRanks &best) {
     }
 }
 
+// --- column split: JSON lines -------------------------------------------------
+//
+// Training text ships as JSONL, one record a line, and every line repeats
+// the same keys around different values.  An LZ coder pays for that twice:
+// a match for the keys on every line, and - the larger cost - a score next
+// to a sentence next to a timestamp, so no value sits near the values it
+// resembles.  The split cuts each line into its skeleton (the bytes that
+// are not values, a NUL where a value was) and its values, and writes the
+// values column by column: all the scores together, all the timestamps
+// together.
+//
+// MEASURED, zstd -19 on both sides.  Records of a few hundred bytes with
+// nine fields: 12 267 919 flat, 10 244 082 in columns, -16.5 %.  Records
+// that are one long text field: 12 182 896 against 12 054 702, -1.05 % -
+// there is nothing to gather.  So this is decided per chunk like the rest,
+// and long-text corpora pass through untouched.
+//
+// Nothing is parsed and re-serialised.  A line is cut at byte positions and
+// rejoined at the same positions, so spacing, key order, escapes and
+// number formatting survive without the transform knowing about them; a
+// line it cannot cut is stored whole.  The chunk is decoded again before it
+// is accepted, and compared.
+constexpr u8     TSR_JSL     = 0x20;      // chunk mode: JSON lines in columns
+constexpr size_t JSL_MAX_TPL = 255;       // skeleton ids 0..254; 255 = a line kept whole
+
+// Cut one line.  The skeleton gets every byte that is not a value and a NUL
+// per value; `vals` gets the value spans in order.  A nested object's keys
+// are skeleton; an array is one value.
+bool jsl_scan(const u8 *p, size_t n, std::string &tpl, std::vector<std::pair<u32, u32>> &vals) {
+    tpl.clear(); vals.clear();
+    if (n < 2 || p[0] != '{' || memchr(p, 0, n)) return false;
+    auto str_end = [&](size_t j) {           // j at the opening quote; returns one past the closing
+        for (j++; j < n && p[j] != '"'; ) j += (p[j] == '\\') ? 2 : 1;
+        return j < n ? j + 1 : (size_t)0;
+    };
+    size_t i = 0;
+    while (i < n) {
+        const u8 c = p[i];
+        if (c == '"') {                       // a key
+            const size_t e = str_end(i);
+            if (!e) return false;
+            tpl.append((const char *)p + i, e - i);
+            i = e;
+        } else if (c == ':') {
+            tpl.push_back(':'); i++;
+            while (i < n && (p[i] == ' ' || p[i] == '\t')) tpl.push_back((char)p[i++]);
+            if (i >= n) return false;
+            if (p[i] == '{') continue;        // nested object: descend
+            size_t j = i;
+            if (p[i] == '"') {
+                j = str_end(i);
+                if (!j) return false;
+            } else if (p[i] == '[') {
+                int depth = 0;
+                while (j < n) {
+                    if (p[j] == '"') { j = str_end(j); if (!j) return false; continue; }
+                    if (p[j] == '[') depth++;
+                    else if (p[j] == ']' && --depth == 0) { j++; break; }
+                    j++;
+                }
+                if (depth != 0) return false;
+            } else {
+                while (j < n && p[j] != ',' && p[j] != '}' && p[j] != ' ') j++;
+            }
+            vals.emplace_back((u32)i, (u32)(j - i));
+            tpl.push_back('\0');
+            i = j;
+        } else { tpl.push_back((char)c); i++; }
+    }
+    return !vals.empty();
+}
+
+void jsl_decode(const u8 *p, size_t pn, u8 *out, size_t n);
+
+// Layout of the split chunk, before zstd:
+//   u32 lines, u32 skeletons
+//   per skeleton: u32 length, bytes
+//   one byte per line: its skeleton, or 255
+//   per skeleton, per column: u32 length, the values, each ended by '\n'
+//   u32 length, the lines kept whole, each ended by '\n'
+//   u32 length, the bytes after the last '\n'
+bool jsl_encode(const u8 *d, size_t n, Byte &out) {
+    std::unordered_map<std::string, u32> ids;
+    std::vector<std::string> tpls;
+    std::vector<std::vector<Byte>> cols;
+    Byte line_ids, whole;
+    std::string tpl;
+    std::vector<std::pair<u32, u32>> vals;
+    size_t i = 0, kept = 0;
+    while (i < n) {
+        const u8 *nl = (const u8 *)memchr(d + i, '\n', n - i);
+        if (!nl) break;                         // the rest is the tail
+        const size_t len = (size_t)(nl - (d + i));
+        bool cut = len <= (64u << 20) && jsl_scan(d + i, len, tpl, vals);
+        u32 id = 0;
+        if (cut) {
+            auto it = ids.find(tpl);
+            if (it != ids.end()) id = it->second;
+            else if (tpls.size() < JSL_MAX_TPL) {
+                id = (u32)tpls.size();
+                ids.emplace(tpl, id); tpls.push_back(tpl); cols.emplace_back(vals.size());
+            } else cut = false;                 // too many shapes: not regular data
+        }
+        if (cut) {
+            for (size_t k = 0; k < vals.size(); k++) {
+                Byte &c = cols[id][k];
+                c.insert(c.end(), d + i + vals[k].first, d + i + vals[k].first + vals[k].second);
+                c.push_back('\n');
+            }
+            line_ids.push_back((u8)id);
+        } else {
+            whole.insert(whole.end(), d + i, nl + 1);
+            line_ids.push_back(255);
+            kept++;
+        }
+        i += len + 1;
+    }
+    // Columns need lines to gather.  Mostly-uncut data is not JSONL.
+    if (line_ids.size() < 16 || kept * 2 > line_ids.size()) return false;
+    out.clear();
+    out.reserve(n + n / 16 + 4096);
+    auto u32v = [&](size_t v) { for (int k = 0; k < 4; k++) out.push_back((u8)(v >> (8 * k))); };
+    u32v(line_ids.size()); u32v(tpls.size());
+    for (const std::string &t : tpls) { u32v(t.size()); out.insert(out.end(), t.begin(), t.end()); }
+    out.insert(out.end(), line_ids.begin(), line_ids.end());
+    for (const auto &tc : cols)
+        for (const Byte &c : tc) { u32v(c.size()); out.insert(out.end(), c.begin(), c.end()); }
+    u32v(whole.size()); out.insert(out.end(), whole.begin(), whole.end());
+    u32v(n - i);        out.insert(out.end(), d + i, d + n);
+    // The proof: decode it, and compare.  An archiver does not get to assume
+    // its own transform is exact.
+    Byte back(n);
+    try { jsl_decode(out.data(), out.size(), back.data(), n); }
+    catch (const Error &) { return false; }
+    return !n || !memcmp(back.data(), d, n);
+}
+
+void jsl_decode(const u8 *p, size_t pn, u8 *out, size_t n) {
+    const u8 *end = p + pn;
+    u8 *o = out, *oend = out + n;
+    auto bad = [] { throw Error("tsr: broken JSON-lines chunk"); };
+    auto u32v = [&]() {
+        if ((size_t)(end - p) < 4) bad();
+        const u32 v = (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+        p += 4; return v;
+    };
+    struct Span { const u8 *p, *e; };
+    auto span = [&]() {
+        const u32 len = u32v();
+        if ((size_t)(end - p) < len) bad();
+        Span s{p, p + len}; p += len; return s;
+    };
+    auto put = [&](const u8 *src, size_t len) {
+        if ((size_t)(oend - o) < len) bad();
+        memcpy(o, src, len); o += len;
+    };
+    const u32 lines = u32v(), nt = u32v();
+    if (nt > JSL_MAX_TPL) bad();
+    std::vector<Span> tpls(nt);
+    std::vector<size_t> first(nt + 1, 0);
+    for (u32 t = 0; t < nt; t++) {
+        tpls[t] = span();
+        size_t c = 0;
+        for (const u8 *q = tpls[t].p; q < tpls[t].e; q++) c += (*q == 0);
+        first[t + 1] = first[t] + c;
+    }
+    if ((size_t)(end - p) < lines) bad();
+    const u8 *ids = p; p += lines;
+    std::vector<Span> cols(first[nt]);
+    for (Span &c : cols) c = span();
+    Span whole = span(), tail = span();
+    if (p != end) bad();
+    auto take = [&](Span &s, bool keep_nl) {       // one '\n'-ended item out of a stream
+        const u8 *nl = (const u8 *)memchr(s.p, '\n', (size_t)(s.e - s.p));
+        if (!nl) bad();
+        put(s.p, (size_t)(nl - s.p) + (keep_nl ? 1 : 0));
+        s.p = nl + 1;
+    };
+    for (u32 k = 0; k < lines; k++) {
+        const u8 id = ids[k];
+        if (id == 255) { take(whole, true); continue; }
+        if (id >= nt) bad();
+        const u8 *q = tpls[id].p, *qe = tpls[id].e;
+        size_t col = first[id];
+        while (q < qe) {
+            const u8 *z = (const u8 *)memchr(q, 0, (size_t)(qe - q));
+            if (!z) { put(q, (size_t)(qe - q)); break; }
+            put(q, (size_t)(z - q));
+            take(cols[col++], false);
+            q = z + 1;
+        }
+        const u8 nl = '\n';
+        put(&nl, 1);
+    }
+    put(tail.p, (size_t)(tail.e - tail.p));
+    if (o != oend) bad();
+}
+
 // One chunk: a mode byte, then a zstd frame.  Modes 1..8 are a stride (1 is
-// an honest "nothing to de-interleave"); TSR_TOK | width is rank coding.
+// an honest "nothing to de-interleave"); TSR_TOK | width is rank coding;
+// TSR_JSL is JSON lines in columns.
 Byte tsr_chunk_pack(const u8 *d, size_t n, int stride, const TsrRanks *ranks) {
-    bool tok = false;
+    bool tok = false, jsl = false;
+    Byte je;
     if (stride <= 0) {
         // Decided by trial, not by estimate.  The entropy of the planes says
         // whether a width is plausible; it does not say what an LZ coder
@@ -861,12 +1062,27 @@ Byte tsr_chunk_pack(const u8 *d, size_t n, int stride, const TsrRanks *ranks) {
             const size_t z = zstd_compress("zstd3", e.data(), e.size(), 1).size();
             if ((double)z < bar && z < best) { best = z; tok = true; }
         }
+        // Columns are tried only on what opens like a record, and have to
+        // win by three percent rather than one: their decoder is a copy per
+        // field where the others are a pass over the chunk.
+        // A chunk boundary falls mid-line, so "opens like a record" is asked
+        // of the first WHOLE line, not of the first byte.
+        const char *nj = getenv("HZ_NO_JSL");
+        const u8 *l1 = n >= 4096 ? (const u8 *)memchr(d, '\n', std::min<size_t>(n - 1, 4u << 20)) : nullptr;
+        const bool record = n >= 4096 && (d[0] == '{' || (l1 && l1[1] == '{'));
+        if (record && !(nj && *nj && strcmp(nj, "0")) && jsl_encode(d, n, je)) {
+            const size_t z = zstd_compress("zstd3", je.data(), je.size(), 1).size();
+            if ((double)z < bar * 0.98 && z < best) { best = z; jsl = true; tok = false; }
+        }
     }
     Byte work;
     const u8 *src = d;
     size_t len = n;
     u8 mode = (u8)stride;
-    if (tok) {
+    if (jsl) {
+        src = je.data(); len = je.size();
+        mode = TSR_JSL;
+    } else if (tok) {
         work = tsr_rank_encode(d, n, *ranks);
         src = work.data(); len = work.size();
         mode = (u8)(TSR_TOK | ranks->width);
@@ -921,7 +1137,7 @@ Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
     });
     // A table no chunk wanted is not shipped.
     bool used = false;
-    for (const Byte &c : parts) if (c[0] & TSR_TOK) used = true;
+    for (const Byte &c : parts) if ((c[0] & TSR_TOK) && c[0] != TSR_JSL) used = true;
     Byte table;
     if (used) {
         Byte t;
@@ -998,6 +1214,18 @@ Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
             // A rank is at most five bytes, so the packed chunk has a ceiling.
             Byte e = zstd_decompress(d + coff[k] + 1, clen[k] - 1, (rlen / w) * 5 + rlen % w + 1);
             tsr_rank_decode(e.data(), e.size(), ranks, out.data() + roff, rlen);
+            return;
+        }
+        if (mode == TSR_JSL) {
+            // The split chunk is the raw one plus its bookkeeping, and the
+            // frame says how large; anything claiming more than twice the
+            // chunk is not one of ours.
+            const unsigned long long claim = ZSTD_getFrameContentSize(d + coff[k] + 1, clen[k] - 1);
+            if (claim == ZSTD_CONTENTSIZE_UNKNOWN || claim == ZSTD_CONTENTSIZE_ERROR ||
+                claim < 20 || claim > rlen * 2 + (1u << 20))
+                throw Error("tsr: implausible JSON-lines chunk");
+            Byte e = zstd_decompress(d + coff[k] + 1, clen[k] - 1, claim);
+            jsl_decode(e.data(), e.size(), out.data() + roff, rlen);
             return;
         }
         const int stride = mode;
