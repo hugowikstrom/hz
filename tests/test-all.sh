@@ -275,6 +275,69 @@ if "$hz" unpack "$bits/m-bad.hz" "$bits/m-bad.ut" -q 2> /dev/null
 then fail "modell: a damaged archive was unpacked without complaint"
 else pass "modell: a damaged tensor container is refused"; fi
 
+# The weight coder: a GGUF file is cut by its tensor table and every tensor
+# gets a static model of its own - floats by plane and scale class,
+# quantised records by place and high bits - with no other packer under it.
+mkdir -p "$bits/modgg"
+python3 "$root/tests/make-gguf.py" "$bits/modgg/m.gguf"
+"$hz" pack "$bits/modgg" "$bits/gg.hz" --mode modell -q
+"$hz" pack "$bits/modgg" "$bits/gg-j1.hz" --mode modell -j 1 -q
+"$hz" pack "$bits/modgg" "$bits/gg-tsr.hz" --codec tensor -q
+HZ_NO_LAYOUT=1 "$hz" pack "$bits/modgg" "$bits/gg-flat.hz" --mode modell -q
+if "$hz" list "$bits/gg.hz" | grep -q ' weights ' \
+   && "$hz" unpack "$bits/gg.hz" "$bits/gg.ut" -q \
+   && "$hz" unpack "$bits/gg.hz" "$bits/gg1.ut" -j 1 -q \
+   && cmp -s "$bits/modgg/m.gguf" "$bits/gg.ut/modgg/m.gguf" \
+   && cmp -s "$bits/modgg/m.gguf" "$bits/gg1.ut/modgg/m.gguf"
+then pass "weights: a GGUF file goes to the weight coder and comes back bit for bit, -j 1 and -j N"
+else fail "weights: the GGUF file did not come back"; fi
+gw=$(stat -c%s "$bits/gg.hz"); gt=$(stat -c%s "$bits/gg-tsr.hz"); gf=$(stat -c%s "$bits/gg-flat.hz")
+if [ "$gw" -lt $((gt * 97 / 100)) ]
+then pass "weights: at least 3 % under the tensor container on the same file ($gw < $gt)"
+else fail "weights: the coder did not beat the tensor container ($gw vs $gt)"; fi
+if [ "$gw" -lt $((gf * 99 / 100)) ] && "$hz" unpack "$bits/gg-flat.hz" "$bits/ggf.ut" -q \
+   && cmp -s "$bits/modgg/m.gguf" "$bits/ggf.ut/modgg/m.gguf"
+then pass "weights: low quant bits given their high bits pay at least 1 % ($gw < $gf)"
+else fail "weights: the record layout did not pay ($gw vs $gf)"; fi
+if same_block "$bits/gg.hz" "$bits/gg-j1.hz"
+then pass "weights: the thread count does not reach the stream (blocks identical)"
+else fail "weights: -j 1 and -j N wrote different archives"; fi
+# A file cut in the middle of a tensor, a file that is no GGUF at all under
+# a forced --codec weights, and a GGUF beside other files in mode modell.
+mkdir -p "$bits/modcut" "$bits/modmix"
+head -c 600001 "$bits/modgg/m.gguf" > "$bits/modcut/cut.gguf"
+head -c 300000 /dev/urandom > "$bits/modcut/noise.bin"
+printf 'GGUF' > "$bits/modcut/four.gguf"
+cp "$bits/modgg/m.gguf" "$bits/modmix/"; cp "$bits/fp16.bin" "$bits/modmix/"; echo text > "$bits/modmix/readme.txt"
+if "$hz" pack "$bits/modcut" "$bits/cut.hz" --codec weights -q \
+   && "$hz" unpack "$bits/cut.hz" "$bits/cut.ut" -q && diff -r "$bits/modcut" "$bits/cut.ut/modcut" > /dev/null \
+   && "$hz" pack "$bits/modcut" "$bits/cut2.hz" --mode modell -q \
+   && "$hz" unpack "$bits/cut2.hz" "$bits/cut2.ut" -q && diff -r "$bits/modcut" "$bits/cut2.ut/modcut" > /dev/null
+then pass "weights: a GGUF cut short, a bare magic and a file that is no GGUF all restored"
+else fail "weights: an irregular file did not come back"; fi
+if "$hz" pack "$bits/modmix" "$bits/mix.hz" --mode modell -q \
+   && "$hz" unpack "$bits/mix.hz" "$bits/mix.ut" -q && diff -r "$bits/modmix" "$bits/mix.ut/modmix" > /dev/null
+then pass "weights: a GGUF among other files in mode modell, all restored"
+else fail "weights: the mixed tree did not come back"; fi
+# Damage anywhere in the archive is an error message: never a crash, never
+# a hang, and never weights that are not the ones that went in.
+bad=0
+for at in 3 9 17 29 41 53 61 67 73 79 83 89 97; do
+    python3 - "$bits/gg.hz" "$bits/gg-bad.hz" "$at" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); k = int(sys.argv[3])
+d[len(d) * k // 100] ^= 1 << (k % 8); d[len(d) * k // 100 + 7] ^= 0xA5
+open(sys.argv[2], 'wb').write(d)
+PY
+    rm -rf "$bits/gg-bad.ut"
+    timeout 60 "$hz" unpack "$bits/gg-bad.hz" "$bits/gg-bad.ut" -q 2> /dev/null; rc=$?
+    if [ $rc -eq 0 ] && cmp -s "$bits/modgg/m.gguf" "$bits/gg-bad.ut/modgg/m.gguf"; then :   # damage outside the data
+    elif [ $rc -eq 0 ] || [ $rc -ge 124 ]; then bad=$((bad+1)); fi
+done
+if [ $bad -eq 0 ]
+then pass "weights: thirteen damaged archives, each refused with an error"
+else fail "weights: $bad damaged archives crashed, hung or unpacked wrong"; fi
+
 jpg="$(find "$root/corpus/foto" -name '*.jpg' 2>/dev/null | head -1)"
 if [ -n "$jpg" ]; then
     if "$root/src/hzjpg" pack < "$jpg" | "$root/src/hzjpg" unpack | cmp -s - "$jpg"

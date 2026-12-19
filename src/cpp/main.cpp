@@ -55,7 +55,7 @@ void help() {
 "  --mode M     fast | normal | small   (default small — the smallest archive)\n"
 "               modell: model weights and training data — slow to pack,\n"
 "               fast to unpack (no context mixer, no xz)\n"
-"  --codec C    force zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|hzlz\n"
+"  --codec C    force zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|weights|hzlz\n"
 "  --portable   restrict to ra/xz and no transforms: the archive can then be\n"
 "               unpacked by the stdlib Python tool (portable/hzpy.py) on\n"
 "               macOS and Windows\n"

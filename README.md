@@ -328,7 +328,7 @@ writes upstream's bytes.
 | `normal` | transforms on; zstd −19 or covering-dictionary xz by probe; opaque blocks settled by the two-step rule | `-4` .. `-6` |
 | `small` | plus DaVinci where it wins (in parallel 32 MiB shards, `davinci-p`, on blocks of 64 MiB and up), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
 | `gpu` | plus hzlz (GPU LZ77) in the probe | never — see the GPU section |
-| `modell` | the tensor container: 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
+| `modell` | GGUF files: the weight coder — static models per tensor and rANS, nothing else under it. Everything else: the tensor container, 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
 
 The difference between `normal` and `small` is time, not just codec
 choice: `small` pays for entire extra compressions to settle questions
@@ -365,9 +365,39 @@ The decoder restores fp16 weights at 531 MiB/s on one core and about
 by 0.6 % on fp16 and 10 % on token ids — and a file has to fit in memory.
 Report §4.7 has the times, what was tried and not built, and the limits.
 
+**A GGUF file gets a coder of its own.** The table above is on slices
+with no header. A whole model file goes to the weight coder instead,
+which reads the tensor table and codes each tensor itself — no LZ stage,
+no other packer underneath. Floats are coded by byte plane, the top plane
+given a scale class for its row and column; quantised tensors by the
+byte's place in its record, and in Q5_K and Q6_K a quant's low bits given
+its high bits. The tables are fitted when packing, so unpacking is a
+lookup and a multiply per byte.
+
+| packer | bytes | ratio | pack | unpack | decoder alone |
+|:--|--:|--:|--:|--:|--:|
+| hz `modell` on `bge-m3-FP16.gguf` | **945 443 849** | 1.2245× | 12.6 s | 3.87 s | 0.82 s |
+| hz tensor container | 968 128 658 | 1.1958× | 64.3 s | 3.75 s | 0.95 s |
+| zstd −19 −−long | 1 042 321 315 | 1.1107× | 99.3 s | 2.76 s | — |
+| xz −9e | 1 013 983 508 | 1.1417× | 271.4 s | 12.18 s | — |
+
+| packer | bytes | ratio | pack | unpack | decoder alone |
+|:--|--:|--:|--:|--:|--:|
+| hz `modell` on 1 GiB of `Qwen3-8B-Q5_K_M.gguf` | **1 023 204 913** | 1.0494× | 9.3 s | 3.75 s | 1.17 s |
+| hz tensor container | 1 059 549 030 | 1.0134× | 37.1 s | 3.31 s | 0.70 s |
+| zstd −19 −−long | 1 059 512 556 | 1.0134× | 86.3 s | 0.95 s | — |
+| xz −9e | 1 061 840 688 | 1.0112× | 187.2 s | 2.76 s | — |
+
+On the same 64 MiB of fp16, DaVinci needs 148 s to unpack 55 990 203
+bytes; this coder unpacks 55 275 683 in a fifth of a second. Neighbouring
+weights are independent, so a context mixer has nothing to mix — what a
+weight depends on is where it sits, and that is known in advance. Report
+§4.8 has the measurements behind each choice.
+
 ```bash
 python3 corpus/build-modell.py --fp16 A.gguf --quant B.gguf   # the corpus
 python3 benchmark/modell.py                                   # the table
+python3 benchmark/weights.py A.gguf B.gguf:1024               # whole files
 ```
 
 ---
@@ -779,7 +809,7 @@ outside that boundary.
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 78 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 85 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

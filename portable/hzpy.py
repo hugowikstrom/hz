@@ -136,6 +136,8 @@ def decompress(codec, data):
                  "agz", "agz-p",        # Argus: DaVinci's models plus a parser
                  "tsr",                 # the tensor container: zstd inside,
                                         # and zstd is not in the stdlib
+                 "wts",                 # the weight coder: rANS at a byte a
+                                        # multiply, not a job for pure Python
                  "hz", "nvlz"):         # pre-rename alias; the Vulkan codec
         raise NvzError(
             "this archive has a %s block, which only the Linux hz can "

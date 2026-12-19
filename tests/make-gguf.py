@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""A small GGUF file for the test suite: every kind of tensor the weight
+coder has a model for, with the statistics those models are built on.
+
+    python3 tests/make-gguf.py OUT.gguf [seed]
+
+Nothing here is a real model.  The floats are Gaussian with a scale per row
+and per column (what the scale classes look for); the quantised tensors are
+records of the Q5_K and Q6_K sizes whose low bits follow their high bits
+(what the record layouts look for).  Deterministic for a given seed.
+"""
+import random, struct, sys
+
+def kv_string(key, value):
+    k, v = key.encode(), value.encode()
+    return struct.pack('<Q', len(k)) + k + struct.pack('<IQ', 8, len(v)) + v
+
+def kv_u32(key, value):
+    k = key.encode()
+    return struct.pack('<Q', len(k)) + k + struct.pack('<II', 4, value)
+
+def floats(rng, rows, cols, fmt):
+    rs = [2.0 ** rng.uniform(-2, 2) for _ in range(rows)]
+    cs = [2.0 ** rng.uniform(-3, 1) for _ in range(cols)]
+    return struct.pack('<%d%s' % (rows * cols, fmt),
+                       *[rng.gauss(0, 0.02) * rs[r] * cs[c] for r in range(rows) for c in range(cols)])
+
+def quant(rng, bits):
+    """One weight's quant: a clipped Gaussian over 2**bits levels."""
+    top = (1 << bits) - 1
+    return max(0, min(top, int(rng.gauss(top / 2, top / 6) + 0.5)))
+
+def q5k(rng, records):
+    out = bytearray()
+    for _ in range(records):
+        q = [quant(rng, 5) for _ in range(256)]
+        qh, qs = bytearray(32), bytearray(128)
+        for j in range(4):
+            for l in range(32):
+                a, b = q[64 * j + l], q[64 * j + 32 + l]
+                qs[32 * j + l] = (a & 15) | (b & 15) << 4
+                qh[l] |= (a >> 4) << (2 * j) | (b >> 4) << (2 * j + 1)
+        out += bytes(rng.getrandbits(8) for _ in range(4)) + bytes(rng.randrange(40) for _ in range(12)) + qh + qs
+    return bytes(out)
+
+def q6k(rng, records):
+    out = bytearray()
+    for _ in range(records):
+        ql, qh = bytearray(128), bytearray(64)
+        for h in range(2):
+            for l in range(32):
+                q = [quant(rng, 6) for _ in range(4)]
+                ql[64 * h + l]      = (q[0] & 15) | (q[2] & 15) << 4
+                ql[64 * h + l + 32] = (q[1] & 15) | (q[3] & 15) << 4
+                qh[32 * h + l] = (q[0] >> 4) | (q[1] >> 4) << 2 | (q[2] >> 4) << 4 | (q[3] >> 4) << 6
+        out += ql + qh + bytes(rng.randrange(256) for _ in range(16)) + bytes(rng.getrandbits(8) for _ in range(2))
+    return bytes(out)
+
+def main():
+    rng = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 20261219)
+    tensors = [                                   # name, dims (GGUF order: columns first), type, bytes
+        ('embd.weight',  [256, 900], 1,  floats(rng, 900, 256, 'e')),
+        ('pos.weight',   [64, 300],  0,  floats(rng, 300, 64, 'f')),
+        ('norm.bias',    [64],       0,  floats(rng, 1, 64, 'f')),
+        ('blk.q5.weight', [256, 1200], 13, q5k(rng, 1200)),
+        ('blk.q6.weight', [256, 700],  14, q6k(rng, 700)),
+        ('ids',          [1000],     26, struct.pack('<1000i', *[rng.randrange(50000) for _ in range(1000)])),
+    ]
+    align = 32
+    pad = lambda n: (-n) % align
+    infos, data, off = b'', b'', 0
+    for name, dims, typ, raw in tensors:
+        n = name.encode()
+        infos += struct.pack('<Q', len(n)) + n + struct.pack('<I', len(dims))
+        infos += b''.join(struct.pack('<Q', d) for d in dims) + struct.pack('<IQ', typ, off)
+        data += raw + bytes(pad(len(raw))); off = len(data)
+    kvs = kv_string('general.architecture', 'test') + kv_u32('general.alignment', align) \
+        + kv_string('tokenizer.note', 'the quick brown fox jumps over the lazy dog. ' * 400)
+    head = b'GGUF' + struct.pack('<IQQ', 3, len(tensors), 3) + kvs + infos
+    open(sys.argv[1], 'wb').write(head + bytes(pad(len(head))) + data)
+
+if __name__ == '__main__':
+    main()

@@ -96,8 +96,18 @@ stored column by column \(em where that is smaller, which it is for
 records of many short fields and is not for records that are one long
 text. Lines are cut and rejoined at byte positions, never parsed and
 written again, so every byte of spacing and escaping survives.
+A GGUF file does not go into the tensor container at all. It goes to the
+weight coder, which reads the file's tensor table and codes every tensor
+itself, with no other packer underneath: floats by byte plane, the top
+plane given a scale class for its row and column; quantised tensors by
+the byte's place in its record, and for Q5_K and Q6_K the low bits of a
+quant given its high bits. The models are fitted when packing and shipped
+as tables, so unpacking is a table lookup per byte, and both directions
+run on every core. On an fp16 model it is 2 % smaller than the tensor
+container and packs five times faster; on a Q5_K_M model it removes
+close to 5 % where zstd and xz find about 1 %.
 .TP
-.BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|hzlz"
+.BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|weights|hzlz"
 Force one codec instead of probing. Exists for measurements, and for
 answering the question the probe answers with a margin.
 .B hzcm
@@ -206,6 +216,11 @@ Set to anything but 0 and mode
 .B modell
 packs JSON lines without splitting them into columns. For measuring the
 split, which is worth 17 % on short records and nothing on long ones.
+.TP
+.B HZ_NO_LAYOUT
+Set to anything and the weight coder models a quantised record by the
+place of each byte alone, without giving a quant's low bits its high
+bits. For measuring what the layouts are worth.
 .TP
 .B HZ_NO_RANKS
 Set to anything but 0 and mode

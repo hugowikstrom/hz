@@ -11,7 +11,7 @@ CFLAGS ?= -O3 -Wall -Wextra -Wno-implicit-fallthrough
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra
 CPP_SOURCES = src/cpp/main.cpp src/cpp/cli.cpp src/cpp/archive.cpp src/cpp/codec.cpp \
               src/cpp/transform.cpp src/cpp/tree.cpp src/cpp/json.cpp \
-              src/cpp/worker.cpp src/cpp/util.cpp
+              src/cpp/worker.cpp src/cpp/util.cpp src/cpp/weights.cpp
 CPPOBJ = $(CPP_SOURCES:src/cpp/%.cpp=src/cpp/%.o)
 
 # The GPU part is only built where the machine has the prerequisites. The

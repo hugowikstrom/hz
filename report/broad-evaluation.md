@@ -1091,6 +1091,152 @@ decoder is 1.0 s, bit for bit.
   grouping for floating-point data is well known; what is measured is
   what it is worth inside this archiver.
 
+### 4.8 The weight coder: what the context mixers find in weights, and a decoder that finds more of it a thousand times faster
+
+Section 4.7 answered "can DaVinci be a fast decoder" with no, and left
+weights to byte planes and zstd −22. This section asks the question the
+other way round: what is there in a weight matrix for *any* model to
+find, and what is the cheapest decoder that can use it? The answer became
+a codec of its own, `weights` (register string `wts`), which mode
+`modell` now uses for every GGUF file. It has no LZ stage and no general
+packer under it; it codes the whole matrix itself.
+
+**What Argus and DaVinci give.** 64 MiB of fp16 from `bge-m3`, split into
+its two byte planes, each plane to each packer on its own:
+
+| packer | high bytes (33 554 432) | low bytes (33 554 432) | pack | unpack |
+|:--|--:|--:|--:|--:|
+| order-0 entropy | 22 617 600 | 33 538 103 | | |
+| zstd −22 | 22 807 275 | 33 555 213 | 34 s | 0.1 s |
+| xz −9e | 23 081 540 | 33 556 156 | 50 s | 1.5 s |
+| hzcm | 22 658 530 | 33 661 934 | 91 s | 107 s |
+| DaVinci | 22 569 858 | 33 544 072 | 274 s | 287 s |
+| Argus | 22 569 858 | 33 544 072 | 314 s | 324 s |
+
+Argus lands on DaVinci's byte count exactly — there is no structure for
+its parser — and DaVinci lands 0.2 % under the order-0 entropy of the
+high bytes and 0.03 % under eight bits for the low ones, for nine minutes
+of work. The reason is in the data and not in the packers: the high byte
+given the high byte before it costs 5.391 bits against 5.392 alone.
+*Neighbouring weights are independent.* A match finder has nothing to
+match and a context mixer has no context; twenty-one models and five
+mixers converge on a histogram.
+
+**What a weight does depend on** is where it sits, and all of that is
+known before the weight is read:
+
+* *Which tensor.* One table for the whole file costs 963 999 332 bytes on
+  the 1.116 GB of fp16 in `bge-m3`; one table per tensor 936 552 044
+  (−2.8 %). Layers differ in scale and one histogram blurs them.
+* *Which row and column.* Giving the high byte a class built from its
+  row's and its column's mean exponent takes another 1.8 % off that
+  plane; a weight is roughly its row's scale times its column's. The
+  column alone gives 1.4 %, the row alone 0.5 %, the byte above in the
+  same column 0.6 %.
+* *Which byte of the number.* The low mantissa byte is uniform under most
+  exponents and worth 4 % under two of them (the tail binades, where the
+  density falls fast enough to tilt eight bits). Those contexts are coded
+  and the rest are stored.
+* *For quantised tensors, which field.* A Q5_K or Q6_K tensor is a row of
+  176- or 210-byte records — scales, high bits, low nibbles — and a
+  general packer sees one stream of near-random bytes: on 64 MiB of
+  Q5_K, zstd −22 and xz −9e both find 0.2 %. Coding each byte by its
+  place in the record finds 2.2 % in Q5_K and 7.5 to 9.4 % in Q6_K,
+  depending on the tensors. Coding a quant's low nibble
+  *given its high bits* — the two halves of one number that the format
+  stores in different bytes — takes the nibble bytes from −0.3 % to
+  −3.5 % (Q5_K) and from −7.1 % to −14.5 % (Q6_K): together the nibble
+  and its high bits are a bell curve, apart they look flat.
+
+None of this needs a model that learns while it decodes. So the coder
+fits static tables when packing — per 16 MiB part of a tensor — ships
+them, and decodes with rANS: a table lookup and a multiply per byte,
+eight interleaved states, parts on every core. That is the asymmetric
+design 4.7 said a fast DaVinci would have to be, and on weights it does
+not lose to the real one. On the same 64 MiB:
+
+| | bytes | unpack |
+|:--|--:|--:|
+| DaVinci (`hz small`) | 55 990 203 | 148 s |
+| weight coder, tables only | 56 002 438 | |
+| weight coder, with row and column classes | **55 275 683** | 0.2 s on one core |
+
+Even with the context mixer at its best the static coder is 1.3 % smaller,
+because it was told where the rows are and DaVinci was not.
+
+**Whole files**, this machine, 24 threads; every hz row unpacked and
+compared bit for bit. `unpack` for hz is the whole restore, write and
+BLAKE2b included; for zstd and xz it is the decoder writing to
+`/dev/null`.
+
+`bge-m3-FP16.gguf`, 1 157 671 200 bytes:
+
+| packer | bytes | ratio | pack | unpack | decoder alone |
+|:--|--:|--:|--:|--:|--:|
+| hz `modell` (weight coder) | **945 443 849** | 1.2245× | 12.6 s | 3.87 s | 0.82 s |
+| hz tensor container | 968 128 658 | 1.1958× | 64.3 s | 3.75 s | 0.95 s |
+| zstd −19 −−long | 1 042 321 315 | 1.1107× | 99.3 s | 2.76 s | — |
+| xz −9e | 1 013 983 508 | 1.1417× | 271.4 s | 12.18 s | — |
+
+`Qwen3-8B-Q5_K_M.gguf`, first 1 024 MiB (output layer in Q6_K, embedding
+and first blocks in Q5_K), 1 073 741 824 bytes:
+
+| packer | bytes | ratio | pack | unpack | decoder alone |
+|:--|--:|--:|--:|--:|--:|
+| hz `modell` (weight coder) | **1 023 204 913** | 1.0494× | 9.3 s | 3.75 s | 1.17 s |
+| hz tensor container | 1 059 549 030 | 1.0134× | 37.1 s | 3.31 s | 0.70 s |
+| zstd −19 −−long | 1 059 512 556 | 1.0134× | 86.3 s | 0.95 s | — |
+| xz −9e | 1 061 840 688 | 1.0112× | 187.2 s | 2.76 s | — |
+
+On fp16 the coder is 2.3 % smaller than the tensor container it replaces,
+packs five times faster (it has no zstd −22 to wait for) and decodes a
+little faster. On quantised weights it removes 4.7 % where everything
+else removes 1.3 % — if the rest of the 5.85 GB file behaves like its
+first GiB, the difference between saving 75 MB and saving 275 MB — and
+there it is the *slower* decoder,
+1.17 s against 0.70 s, because the container it replaces was copying
+bytes it could not compress. The restore is the same four seconds either
+way; the disk and the checksum are most of it.
+
+**What was tried on the way, measured:**
+
+* The decode table as one 32-bit entry per slot, 16 KiB a context, made
+  24 threads slower than 12 (1.75 s against 1.13 s for 1.1 GB): twenty
+  contexts did not fit the first-level cache. Split into a byte per slot
+  and a pair per symbol, 5 KiB a context: 1.25 s on 24 threads.
+* The rANS refill written as `x < L ? x << 16 | w : x` was compiled to a
+  branch, which the predictor loses half the time: 55 ms per 16 MiB of
+  top plane. Written as arithmetic: 32 ms.
+* Judging each context on its own whether to code it left a quantised
+  record's contexts half coded and half stored, by data — an
+  unpredictable branch at every byte, 113 MiB/s per core. A fold's
+  contexts are now coded together or not at all: 140 MiB/s and 0.08 %
+  smaller.
+* A context that saves less than 1 % of its bytes is stored, not coded.
+  Without that bar the low mantissa plane was three times slower to
+  decode for 0.1 % of the archive.
+
+**Limits.**
+
+* *GGUF only.* The tensor table is what the coder reads; a safetensors
+  file, or a slice with no header, still goes to the tensor container.
+  The container format has nothing GGUF-specific in it, so another
+  reader is a packer change and not a format change.
+* *Two record layouts.* Q5_K and Q6_K are described by name because those
+  are the files that were here to measure. Q4_K, Q3_K, Q8_0 and the IQ
+  types get the place-in-record model only. A layout is a candidate that
+  must beat the plain model on the part, so a wrong description costs
+  nothing but its trial.
+* *One core is slow.* 287 MiB/s on fp16 and 140 MiB/s on quantised
+  records against 470 MiB/s for the tensor container's zstd; the coder
+  wins the wall clock only because parts run in parallel. An AVX2 decode
+  loop would help and is not written.
+* *The clock.* This machine ran at about 2 GHz while these were measured
+  (a calibrated multiply chain said so); the ratios between rows are the
+  result, not the absolute seconds.
+* *Still no ZipNN comparison*, and the file still has to fit in memory —
+  the Qwen model is measured on its first GiB for that reason.
+
 ## 5. Correctness
 
 ### 5.1 Restoration

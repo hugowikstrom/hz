@@ -330,6 +330,7 @@ std::string display_codec(const std::string &c) {
     if (c == "agz")    return "argus";
     if (c == "agz-p")  return "argus-p";
     if (c == "tsr")    return "tensor";
+    if (c == "wts")    return "weights";
     return c;
 }
 
@@ -342,6 +343,7 @@ std::string canonical_codec(const std::string &c) {
     if (c == "argus")     return "agz";
     if (c == "argus-p")   return "agz-p";
     if (c == "tensor")    return "tsr";
+    if (c == "weights")   return "wts";
     return c;
 }
 
@@ -678,6 +680,14 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                                     b.b.cls == "opak", &margin,
                                     cod == "probe-tensor");
         }
+        // In mode `modell` the probe speaks for a whole class, but whether
+        // a block has a tensor table is a fact about that block: a GGUF
+        // file goes to the weight coder and anything else stays in the
+        // tensor container, whichever of the two the class's first block
+        // happened to be.  Only a probed answer is revised - a forced
+        // --codec is what it says.
+        if (o.codec.empty() && (cod == "tsr" || cod == "wts"))
+            cod = wts_wants(b.raw.data(), b.raw.size()) ? "wts" : "tsr";
         // Portable archives may only write {ra, xz9e, xz9e-j0}: what a
         // pure-stdlib Python reader can decode (the lzma module). The probe
         // still ran with its full candidate set — it only guides the choice

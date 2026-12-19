@@ -39,6 +39,14 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
                          bool opaque = false, double *xz_margin = nullptr,
                          bool with_tensor = false);
 
+// wts, the weight coder (weights.cpp): static models per tensor and rANS,
+// with no general packer underneath.  wts_wants() says whether a block
+// starts with a tensor table the coder can read; the container decodes
+// whatever it was given, so the question is only ever about what pays.
+bool wts_wants(const u8 *d, size_t n);
+Byte wts_compress(const u8 *d, size_t n, int threads);
+Byte wts_decompress(const u8 *d, size_t n, u64 raw_len, int threads);
+
 constexpr size_t PROBE_BYTES = 4u << 20;
 
 // The shard the parallel containers (nvcm-p, dvz-p) cut a block into. It

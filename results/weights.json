@@ -1,0 +1,78 @@
+[
+ {
+  "fil": "bge-m3-FP16.gguf",
+  "rabyte": 1157671200,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 945443849,
+    "packsek": 12.6,
+    "uppacksek": 3.87,
+    "avkodsek": 0.816,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 968128658,
+    "packsek": 64.3,
+    "uppacksek": 3.75,
+    "avkodsek": 0.953,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 1042321315,
+    "packsek": 99.3,
+    "uppacksek": 2.76,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 1013983508,
+    "packsek": 271.4,
+    "uppacksek": 12.18,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "Qwen3-8B-Q5_K_M.gguf (första 1024 MiB)",
+  "rabyte": 1073741824,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 1023204913,
+    "packsek": 9.3,
+    "uppacksek": 3.75,
+    "avkodsek": 1.173,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 1059549030,
+    "packsek": 37.1,
+    "uppacksek": 3.31,
+    "avkodsek": 0.702,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 1059512556,
+    "packsek": 86.3,
+    "uppacksek": 0.95,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 1061840688,
+    "packsek": 187.2,
+    "uppacksek": 2.76,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ }
+]
