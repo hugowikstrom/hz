@@ -328,12 +328,47 @@ writes upstream's bytes.
 | `normal` | transforms on; zstd −19 or covering-dictionary xz by probe; opaque blocks settled by the two-step rule | `-4` .. `-6` |
 | `small` | plus DaVinci where it wins (in parallel 32 MiB shards, `davinci-p`, on blocks of 64 MiB and up), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
 | `gpu` | plus hzlz (GPU LZ77) in the probe | never — see the GPU section |
+| `modell` | the tensor container: 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
 
 The difference between `normal` and `small` is time, not just codec
 choice: `small` pays for entire extra compressions to settle questions
 the sample cannot answer. That is why `normal` is the mode that wins on
 **time** against the established tools, and `small` the one that wins on
-**size**.
+**size**. `modell` is the one mode built around the *unpack* time; it has
+its own section below.
+
+### `modell`: weights and training data
+
+Model weights and training corpora are packed once and unpacked on every
+download and every load, so this mode spends pack time to buy unpack
+time. It never uses a context mixer — DaVinci decodes exactly as slowly
+as it encodes, 148 s for 64 MiB of fp16 — and never xz. Blocks are cut
+into independent chunks, and each chunk is packed the way that came out
+smallest in a trial: its bytes de-interleaved (fp16 and fp32 weights), its
+values replaced by frequency ranks (token ids), its lines split into
+columns (JSONL), or left alone (quantised weights).
+
+| file | MiB | zstd -3 | zstd -19 --long | zstd -22 --ultra | xz -9e | hz normal | hz modell |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| `traning/corpus.jsonl` | 102 | 36 031 484 | 26 883 392 | 25 707 156 | 25 326 888 | **25 203 321** | 25 703 599 |
+| `traning/qwen-u32.bin` | 48 | 17 660 504 | 13 253 705 | 12 904 235 | **11 626 924** | 11 627 078 | 12 055 471 |
+| `traning/short.jsonl` | 74 | 16 900 293 | 12 267 919 | 11 863 736 | 11 199 720 | 11 176 911 | **9 767 509** |
+| `traning/tokens-u16.bin` | 75 | 28 660 065 | 22 364 557 | 21 679 901 | 20 396 212 | **20 390 031** | 21 246 582 |
+| `traning/tokens-u32.bin` | 150 | 35 193 253 | 23 764 509 | 22 866 394 | 20 718 980 | **20 532 953** | 21 592 254 |
+| `vikter/fp16-256M.gguf-skiva` | 256 | 244 447 428 | 244 157 061 | 244 398 526 | 237 281 216 | 237 443 844 | **224 429 211** |
+| `vikter/q5k-256M.gguf-skiva` | 256 | 259 773 754 | 249 709 172 | 249 291 051 | **243 213 296** | 243 240 041 | 250 736 797 |
+
+The decoder restores fp16 weights at 531 MiB/s on one core and about
+1,170 MiB/s on all of them; token ids at 278 MiB/s a core. A whole model,
+`bge-m3-FP16.gguf`: 1,157,671,200 → 968,128,658 bytes, 82 s to pack,
+4.1 s to unpack. It is not the smallest archive hz can make — `small` is,
+by 0.6 % on fp16 and 10 % on token ids — and a file has to fit in memory.
+Report §4.7 has the times, what was tried and not built, and the limits.
+
+```bash
+python3 corpus/build-modell.py --fp16 A.gguf --quant B.gguf   # the corpus
+python3 benchmark/modell.py                                   # the table
+```
 
 ---
 
@@ -744,7 +779,7 @@ outside that boundary.
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 44 edge cases: symlinks, åäö, newlines
+bash tests/test-all.sh                # 78 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

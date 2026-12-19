@@ -1,0 +1,348 @@
+{
+ "corpus": "modell",
+ "filer": {
+  "traning/corpus.jsonl": {
+   "rabyte": 106904170,
+   "matningar": {
+    "zstd -3": {
+     "packare": "zstd -3",
+     "byte": 36031484,
+     "packsek": 0.3,
+     "uppacksek": 0.27,
+     "identisk": true
+    },
+    "zstd -19 --long": {
+     "packare": "zstd -19 --long",
+     "byte": 26883392,
+     "packsek": 64.83,
+     "uppacksek": 0.27,
+     "identisk": true
+    },
+    "zstd -22 --ultra": {
+     "packare": "zstd -22 --ultra",
+     "byte": 25707156,
+     "packsek": 169.65,
+     "uppacksek": 0.61,
+     "identisk": true
+    },
+    "xz -9e": {
+     "packare": "xz -9e",
+     "byte": 25326888,
+     "packsek": 158.34,
+     "uppacksek": 1.53,
+     "identisk": true
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 25203321,
+     "packsek": 166.75,
+     "uppacksek": 1.69,
+     "identisk": true,
+     "avkodsek": 1.444
+    },
+    "hz modell": {
+     "packare": "hz modell",
+     "byte": 25703599,
+     "packsek": 150.11,
+     "uppacksek": 0.51,
+     "identisk": true,
+     "avkodsek": 0.258
+    }
+   }
+  },
+  "traning/qwen-u32.bin": {
+   "rabyte": 50583516,
+   "matningar": {
+    "zstd -3": {
+     "packare": "zstd -3",
+     "byte": 17660504,
+     "packsek": 0.15,
+     "uppacksek": 0.12,
+     "identisk": true
+    },
+    "zstd -19 --long": {
+     "packare": "zstd -19 --long",
+     "byte": 13253705,
+     "packsek": 38.43,
+     "uppacksek": 0.12,
+     "identisk": true
+    },
+    "zstd -22 --ultra": {
+     "packare": "zstd -22 --ultra",
+     "byte": 12904235,
+     "packsek": 45.91,
+     "uppacksek": 0.16,
+     "identisk": true
+    },
+    "xz -9e": {
+     "packare": "xz -9e",
+     "byte": 11626924,
+     "packsek": 49.18,
+     "uppacksek": 0.75,
+     "identisk": true
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 11627078,
+     "packsek": 54.34,
+     "uppacksek": 0.83,
+     "identisk": true,
+     "avkodsek": 0.714
+    },
+    "hz modell": {
+     "packare": "hz modell",
+     "byte": 12055471,
+     "packsek": 17.2,
+     "uppacksek": 0.31,
+     "identisk": true,
+     "avkodsek": 0.196
+    }
+   }
+  },
+  "traning/short.jsonl": {
+   "rabyte": 78071118,
+   "matningar": {
+    "zstd -3": {
+     "packare": "zstd -3",
+     "byte": 16900293,
+     "packsek": 0.15,
+     "uppacksek": 0.12,
+     "identisk": true
+    },
+    "zstd -19 --long": {
+     "packare": "zstd -19 --long",
+     "byte": 12267919,
+     "packsek": 58.42,
+     "uppacksek": 0.16,
+     "identisk": true
+    },
+    "zstd -22 --ultra": {
+     "packare": "zstd -22 --ultra",
+     "byte": 11863736,
+     "packsek": 137.3,
+     "uppacksek": 0.18,
+     "identisk": true
+    },
+    "xz -9e": {
+     "packare": "xz -9e",
+     "byte": 11199720,
+     "packsek": 137.52,
+     "uppacksek": 0.74,
+     "identisk": true
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 11176911,
+     "packsek": 142.84,
+     "uppacksek": 0.9,
+     "identisk": true,
+     "avkodsek": 0.729
+    },
+    "hz modell": {
+     "packare": "hz modell",
+     "byte": 9767509,
+     "packsek": 43.17,
+     "uppacksek": 0.33,
+     "identisk": true,
+     "avkodsek": 0.166
+    }
+   }
+  },
+  "traning/tokens-u16.bin": {
+   "rabyte": 78700934,
+   "matningar": {
+    "zstd -3": {
+     "packare": "zstd -3",
+     "byte": 28660065,
+     "packsek": 0.23,
+     "uppacksek": 0.15,
+     "identisk": true
+    },
+    "zstd -19 --long": {
+     "packare": "zstd -19 --long",
+     "byte": 22364557,
+     "packsek": 53.63,
+     "uppacksek": 0.19,
+     "identisk": true
+    },
+    "zstd -22 --ultra": {
+     "packare": "zstd -22 --ultra",
+     "byte": 21679901,
+     "packsek": 76.68,
+     "uppacksek": 0.21,
+     "identisk": true
+    },
+    "xz -9e": {
+     "packare": "xz -9e",
+     "byte": 20396212,
+     "packsek": 80.23,
+     "uppacksek": 1.26,
+     "identisk": true
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 20390031,
+     "packsek": 86.5,
+     "uppacksek": 1.38,
+     "identisk": true,
+     "avkodsek": 1.207
+    },
+    "hz modell": {
+     "packare": "hz modell",
+     "byte": 21246582,
+     "packsek": 55.38,
+     "uppacksek": 0.6,
+     "identisk": true,
+     "avkodsek": 0.425
+    }
+   }
+  },
+  "traning/tokens-u32.bin": {
+   "rabyte": 157401868,
+   "matningar": {
+    "zstd -3": {
+     "packare": "zstd -3",
+     "byte": 35193253,
+     "packsek": 0.25,
+     "uppacksek": 0.3,
+     "identisk": true
+    },
+    "zstd -19 --long": {
+     "packare": "zstd -19 --long",
+     "byte": 23764509,
+     "packsek": 67.28,
+     "uppacksek": 0.3,
+     "identisk": true
+    },
+    "zstd -22 --ultra": {
+     "packare": "zstd -22 --ultra",
+     "byte": 22866394,
+     "packsek": 158.94,
+     "uppacksek": 0.3,
+     "identisk": true
+    },
+    "xz -9e": {
+     "packare": "xz -9e",
+     "byte": 20718980,
+     "packsek": 161.98,
+     "uppacksek": 1.39,
+     "identisk": true
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 20532953,
+     "packsek": 173.44,
+     "uppacksek": 1.74,
+     "identisk": true,
+     "avkodsek": 1.403
+    },
+    "hz modell": {
+     "packare": "hz modell",
+     "byte": 21592254,
+     "packsek": 47.58,
+     "uppacksek": 0.75,
+     "identisk": true,
+     "avkodsek": 0.395
+    }
+   }
+  },
+  "vikter/fp16-256M.gguf-skiva": {
+   "rabyte": 268435456,
+   "matningar": {
+    "zstd -3": {
+     "packare": "zstd -3",
+     "byte": 244447428,
+     "packsek": 0.3,
+     "uppacksek": 0.4,
+     "identisk": true
+    },
+    "zstd -19 --long": {
+     "packare": "zstd -19 --long",
+     "byte": 244157061,
+     "packsek": 47.1,
+     "uppacksek": 0.67,
+     "identisk": true
+    },
+    "zstd -22 --ultra": {
+     "packare": "zstd -22 --ultra",
+     "byte": 244398526,
+     "packsek": 158.8,
+     "uppacksek": 0.55,
+     "identisk": true
+    },
+    "xz -9e": {
+     "packare": "xz -9e",
+     "byte": 237281216,
+     "packsek": 163.41,
+     "uppacksek": 11.14,
+     "identisk": true
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 237443844,
+     "packsek": 224.62,
+     "uppacksek": 15.8,
+     "identisk": true,
+     "avkodsek": 15.152
+    },
+    "hz modell": {
+     "packare": "hz modell",
+     "byte": 224429211,
+     "packsek": 24.76,
+     "uppacksek": 0.87,
+     "identisk": true,
+     "avkodsek": 0.21
+    }
+   }
+  },
+  "vikter/q5k-256M.gguf-skiva": {
+   "rabyte": 268435456,
+   "matningar": {
+    "zstd -3": {
+     "packare": "zstd -3",
+     "byte": 259773754,
+     "packsek": 0.39,
+     "uppacksek": 0.22,
+     "identisk": true
+    },
+    "zstd -19 --long": {
+     "packare": "zstd -19 --long",
+     "byte": 249709172,
+     "packsek": 46.5,
+     "uppacksek": 0.44,
+     "identisk": true
+    },
+    "zstd -22 --ultra": {
+     "packare": "zstd -22 --ultra",
+     "byte": 249291051,
+     "packsek": 129.17,
+     "uppacksek": 0.45,
+     "identisk": true
+    },
+    "xz -9e": {
+     "packare": "xz -9e",
+     "byte": 243213296,
+     "packsek": 146.38,
+     "uppacksek": 4.68,
+     "identisk": true
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 243240041,
+     "packsek": 181.74,
+     "uppacksek": 8.18,
+     "identisk": true,
+     "avkodsek": 7.52
+    },
+    "hz modell": {
+     "packare": "hz modell",
+     "byte": 250736797,
+     "packsek": 15.7,
+     "uppacksek": 0.88,
+     "identisk": true,
+     "avkodsek": 0.234
+    }
+   }
+  }
+ }
+}

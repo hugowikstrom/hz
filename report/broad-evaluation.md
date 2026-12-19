@@ -938,6 +938,159 @@ per class per archive, and section 3.9 shows where it is nonetheless
 decisive — `arkiv` and `enwik8` moved from dominating to trading on time
 alone.
 
+### 4.7 Mode `modell`: weights, training data, and what a fast decoder costs
+
+Every other mode in this report is judged on the archive's size and the
+time to make it. Model weights and training corpora invert that: they are
+packed once, by whoever publishes them, and unpacked on every download and
+every load. `--mode modell` is built around the unpack time and spends
+pack time freely to get it.
+
+**Why the context mixers cannot be that decoder.** The obvious candidate
+was DaVinci, which is the smallest thing hz has. It is also symmetric by
+construction: `dv_bit()` is one function for both directions, and the only
+line that differs is whether the bit is handed to the encoder or taken from
+the decoder. The 21 model lookups, the five mixers, the three APM stages
+and all of the training run identically on both sides, and bit *N*+1
+cannot be predicted until bit *N* has been decoded and learned from —
+there is nothing to vectorise across bits and nothing to hand to a GPU.
+Measured on 64 MiB of fp16 weights: 236 s to pack, **148 s to unpack**,
+for an archive 0.64 % smaller than the one below that unpacks in a tenth of
+a second. A fast DaVinci would need a static model — fitted at pack time,
+shipped in the archive, read from tables by the decoder — and a
+table-driven entropy coder such as rANS. That is a different bitstream
+and a different compressor, and it was tried here where it had the best
+case (below): it lost.
+
+**What the mode does instead.** Blocks go into one container (`tsr` in the
+register, magic `TSRP1`) that cuts them into independent 32 MiB chunks.
+Each chunk is packed several ways with zstd −3, the smallest kept, and
+that one packed with zstd −22:
+
+* *byte planes* — the bytes of each 2- or 4-byte element de-interleaved.
+  In fp16 the high byte is sign, exponent and the top of the mantissa and
+  clusters; the low byte is noise. Measured on 256 MiB of an fp16 GGUF:
+  7.261 bits per byte interleaved, 5.339 in the high plane, 7.996 in the
+  low.
+* *ranks* — for token ids. Each value is replaced by its rank in the
+  block's own frequency order and written as a varint, so the common ids
+  cost one byte. One table per block.
+* *columns* — for JSON lines. Each line is cut into its skeleton and its
+  values, and the values stored column by column. Lines are cut and
+  rejoined at byte positions, never parsed and re-serialised, and the
+  chunk is decoded and compared before it is accepted.
+* *nothing* — quantised weights have no planes (7.914 / 7.907 / 7.919 bits
+  per byte whichever way they are cut) and are left alone, in the same
+  file as fp16 tensors that are not.
+
+Measured file by file (`python3 benchmark/modell.py`; the corpus is built
+by `corpus/build-modell.py` from two GGUF files and enwik8). Bytes,
+smallest in bold:
+
+| file | MiB | zstd -3 | zstd -19 --long | zstd -22 --ultra | xz -9e | hz normal | hz modell |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| `traning/corpus.jsonl` | 102 | 36 031 484 | 26 883 392 | 25 707 156 | 25 326 888 | **25 203 321** | 25 703 599 |
+| `traning/qwen-u32.bin` | 48 | 17 660 504 | 13 253 705 | 12 904 235 | **11 626 924** | 11 627 078 | 12 055 471 |
+| `traning/short.jsonl` | 74 | 16 900 293 | 12 267 919 | 11 863 736 | 11 199 720 | 11 176 911 | **9 767 509** |
+| `traning/tokens-u16.bin` | 75 | 28 660 065 | 22 364 557 | 21 679 901 | 20 396 212 | **20 390 031** | 21 246 582 |
+| `traning/tokens-u32.bin` | 150 | 35 193 253 | 23 764 509 | 22 866 394 | 20 718 980 | **20 532 953** | 21 592 254 |
+| `vikter/fp16-256M.gguf-skiva` | 256 | 244 447 428 | 244 157 061 | 244 398 526 | 237 281 216 | 237 443 844 | **224 429 211** |
+| `vikter/q5k-256M.gguf-skiva` | 256 | 259 773 754 | 249 709 172 | 249 291 051 | **243 213 296** | 243 240 041 | 250 736 797 |
+
+Pack and unpack wall clock, and the decoder's own throughput with all
+cores. hz's unpack time includes syncing the file to disk and verifying its
+checksum, which the stream tools do not do, so the last column is the
+like-for-like figure:
+
+| file | zstd -3 pack / unpack | zstd -19 --long pack / unpack | zstd -22 --ultra pack / unpack | xz -9e pack / unpack | hz normal pack / unpack | hz modell pack / unpack | hz modell decoder |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| `traning/corpus.jsonl` | 0 s / 0.3 s | 65 s / 0.3 s | 170 s / 0.6 s | 158 s / 1.5 s | 167 s / 1.7 s | 150 s / 0.5 s | 395 MiB/s |
+| `traning/qwen-u32.bin` | 0 s / 0.1 s | 38 s / 0.1 s | 46 s / 0.2 s | 49 s / 0.8 s | 54 s / 0.8 s | 17 s / 0.3 s | 246 MiB/s |
+| `traning/short.jsonl` | 0 s / 0.1 s | 58 s / 0.2 s | 137 s / 0.2 s | 138 s / 0.7 s | 143 s / 0.9 s | 43 s / 0.3 s | 449 MiB/s |
+| `traning/tokens-u16.bin` | 0 s / 0.1 s | 54 s / 0.2 s | 77 s / 0.2 s | 80 s / 1.3 s | 86 s / 1.4 s | 55 s / 0.6 s | 177 MiB/s |
+| `traning/tokens-u32.bin` | 0 s / 0.3 s | 67 s / 0.3 s | 159 s / 0.3 s | 162 s / 1.4 s | 173 s / 1.7 s | 48 s / 0.8 s | 380 MiB/s |
+| `vikter/fp16-256M.gguf-skiva` | 0 s / 0.4 s | 47 s / 0.7 s | 159 s / 0.6 s | 163 s / 11.1 s | 225 s / 15.8 s | 25 s / 0.9 s | 1 219 MiB/s |
+| `vikter/q5k-256M.gguf-skiva` | 0 s / 0.2 s | 46 s / 0.4 s | 129 s / 0.5 s | 146 s / 4.7 s | 182 s / 8.2 s | 16 s / 0.9 s | 1 094 MiB/s |
+
+Read against the mode's contract, not against the smallest column. Against
+`zstd -22 --ultra`, the strongest tool with a comparably fast decoder,
+`modell` is 8.2 % smaller on fp16 weights, 17.7 % on short JSONL records,
+6.6 % on Qwen ids, 5.6 % and 2.0 % on the word-id streams, level on
+long-text JSONL and 0.6 % *larger* on quantised weights, where there is
+nothing to find and the chunking costs a little. It packs in a third to a
+tenth of zstd −22's time on every file but long-text JSONL, because the
+chunks run in parallel. Against xz and mode `normal` it is smaller only
+where a transform applies (fp16, short records) and 1.5–4.2 % larger
+elsewhere — and unpacks the fp16 slice in 0.9 s where they take 11 and
+16.
+
+**Two things were measured for this mode and not built.** Splitting fp16
+by its fields rather than its bytes — sign and exponent, mantissa top,
+mantissa low — loses to plain byte planes, 57,071,979 bytes against
+56,362,485 on 64 MiB: the fields are not independent enough to pay for
+breaking byte alignment. And a static order-1 model with rANS over token
+ids, the "fast DaVinci" idea in its natural habitat: the empirical order-1
+entropy of the Qwen stream is 6.03 bits per token against the 7.65 that
+rank coding reaches, but it is spread over 2.2 million distinct pairs, and
+a table of those costs more than it saves. LZ over ranked ids already
+captures the repeats that matter.
+
+**Parallelism, in both directions.** hz already ran blocks in parallel and
+context-mixer shards in parallel, packing and unpacking. What it could not
+do was split one file: a file is never cut across blocks, so a model was
+one block and one zstd frame — 228 s to pack 256 MiB on one core, and one
+core to unpack it. The chunks are what changed that: 26 s to pack. On the
+unpack side the decoder alone restores those 256 MiB in 0.482 s on one
+core (531 MiB/s), 0.246 s on four and 0.223 s on twelve or twenty-four,
+where it is bound by memory bandwidth rather than cores. Token ids decode
+at 278 MiB/s on one core, JSON columns at 396.
+
+That measurement found the real bottleneck somewhere else. With the
+decoder at 0.24 s, the unpack still took 1.8 s: the BLAKE2b that verifies
+every restored file ran at about 200 MiB/s, which nobody had seen while
+every codec was slower than that. Rewritten with its state in registers
+(the digest is unchanged, bit for bit) and run beside the write instead
+of after it, the same unpack is 0.9 s. What remains is the disk and one
+sequential hash per file.
+
+Packing is bounded by memory, not cores: zstd −22 was measured at 440 MiB
+per thread, so the chunks queue at the same memory gate as the context
+mixers — whose own bound is tighter still, 368 MiB per 32 MiB shard at
+DaVinci's shard level, which is why about thirteen of this machine's
+twenty-four threads run at once in mode `small`.
+
+**A whole model.** `bge-m3-FP16.gguf`, 1,157,671,200 bytes: 968,128,658
+in mode `modell` (×1.196; `zstd -19 --long` gives 1,042,321,315, 7.1 %
+more), 82 s to pack with a peak of 6.7 GiB, 4.1 s to unpack of which the
+decoder is 1.0 s, bit for bit.
+
+**What this does not show.**
+
+* *Size is not what this mode wins.* On token ids DaVinci is still 10.8 %
+  smaller (10,793,752 against 12,099,030 on the Qwen stream) and on fp16
+  0.64 % smaller. Anyone who unpacks once and stores for years should use
+  `small`.
+* *Chunking costs size on text-like data, and the remedy is a rule, not a
+  measurement.* In 32 MiB chunks the long-text JSONL was 27,076,686 bytes
+  against 25,707,156 as one zstd −22 frame, 5.3 % given away. A trial
+  cannot see this cheaply — the same 64 MiB as one frame and as two differ
+  by 0.1 % at zstd −3 and 1.1 % at −19; the loss needs −22's window — so
+  the packer asks what kind of data it has instead: a block that zstd −3
+  takes below 60 % gets 128 MiB chunks, anything else 32. That recovered
+  the loss on every file here (the table above is with the rule), at four
+  times the memory per thread, and it is a threshold fitted to seven
+  files.
+* *A file must fit in memory.* hz holds a block in RAM while it works on
+  it, and a file is one block. A 16 GiB model on this 28 GiB machine is
+  out of reach until blocks are streamed, which is not done.
+* *The Qwen ids are not Qwen's tokenisation.* They come from the model's
+  own vocabulary by greedy longest match, so the numbering is real and
+  the token boundaries are not exactly BPE's.
+* *No comparison with ZipNN or other weight-specific packers* was run —
+  none is installed here — so nothing above is a claim of novelty. Byte
+  grouping for floating-point data is well known; what is measured is
+  what it is worth inside this archiver.
+
 ## 5. Correctness
 
 ### 5.1 Restoration

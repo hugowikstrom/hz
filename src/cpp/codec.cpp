@@ -1118,22 +1118,45 @@ Byte tsr_chunk_pack(const u8 *d, size_t n, int stride, const TsrRanks *ranks) {
 //   if flags & 1:  u64 length, then a zstd frame holding the rank table -
 //                  width (1 byte), count (u32), count values of that width
 //   the chunks, each a mode byte and a zstd frame
+// Weights have nothing 32 MiB back worth finding; text has.  MEASURED on
+// 102 MiB of JSONL: 27 076 686 bytes in 32 MiB chunks against 25 707 156
+// as one zstd -22 frame, 5.3 % given away to the cut, and 3.6 % on a token
+// stream.
+//
+// The honest way to decide would be to try both, and that was tried: the
+// same 64 MiB as one frame and as two differ by 0.1 % at zstd -3 and by
+// 1.1 % at -19.  The loss only appears with the window -22 uses, so no
+// cheap trial sees it.  What a cheap trial does see is which KIND of data
+// this is - weights pack to 0.93-0.98 of themselves at zstd -3, text and
+// token ids to 0.2-0.4 - so anything under 0.6 gets chunks four times the
+// size.  The decoder reads the chunk size from the header and does not
+// care.
+size_t tsr_chunk_size(const u8 *d, size_t n) {
+    if (n <= TSR_CHUNK) return TSR_CHUNK;
+    const size_t look = 4u << 20;
+    const u8 *mid = d + (((n - look) / 2) & ~(size_t)7);
+    const size_t z = zstd_compress("zstd3", mid, look, 1).size();
+    return (double)z < (double)look * 0.6 ? 4 * TSR_CHUNK : TSR_CHUNK;
+}
+
 Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
-    const size_t K = n ? (n + TSR_CHUNK - 1) / TSR_CHUNK : 0;
+    const size_t CH = tsr_chunk_size(d, n);
+    const u64 need = TSR_PACK_NEED * (CH / TSR_CHUNK);
+    const size_t K = n ? (n + CH - 1) / CH : 0;
     TsrRanks ranks;
     if (stride <= 0) tsr_ranks_choose(d, n, ranks);
     std::vector<Byte> parts(K);
     shard_parallel(K, threads, [&](size_t i) {
-        const size_t off = i * TSR_CHUNK;
+        const size_t off = i * CH;
         // zstd -22 keeps its match finder's tables per chunk, and they are
         // not small: MEASURED, 920 MiB peak packing 256 MiB on one thread
         // and 3 992 MiB on eight, so about 440 MiB a thread.  Twenty-four
         // of those is more than this machine has free on an ordinary day,
         // so the chunks queue at the same gate as the context mixers.  The
         // decoder needs none of it and is not gated.
-        nvcm_gate.take(TSR_PACK_NEED);
-        struct Release { MemoryGate &g; ~Release() { g.release(TSR_PACK_NEED); } } rel{nvcm_gate};
-        parts[i] = tsr_chunk_pack(d + off, std::min(TSR_CHUNK, n - off), stride, &ranks);
+        nvcm_gate.take(need);
+        struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
+        parts[i] = tsr_chunk_pack(d + off, std::min(CH, n - off), stride, &ranks);
     });
     // A table no chunk wanted is not shipped.
     bool used = false;
@@ -1155,7 +1178,7 @@ Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
     out.push_back(used ? TSR_FLAG_RANKS : 0);
     auto u64v = [&](u64 v) { for (int i = 0; i < 8; i++) out.push_back((u8)(v >> (8 * i))); };
     u64v((u64)n);
-    u64v((u64)TSR_CHUNK);
+    u64v((u64)CH);
     u64v((u64)K);
     for (const Byte &c : parts) u64v((u64)c.size());
     if (used) { u64v((u64)table.size()); out.insert(out.end(), table.begin(), table.end()); }
