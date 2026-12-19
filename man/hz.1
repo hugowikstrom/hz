@@ -87,6 +87,10 @@ container, which cuts them into independent 32 MiB chunks packed and
 unpacked on every core, and de-interleaves the bytes of each element
 wherever that makes the chunk smaller \(em on fp16 weights it does, on
 quantised weights it does not, and each chunk decides for itself.
+Tokenised training data \(em arrays of 16- or 32-bit ids \(em is
+recognised the same way: the ids are replaced by their rank in the
+block's own frequency order and written as varints, so the common ones
+cost a byte.
 .TP
 .BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|hzlz"
 Force one codec instead of probing. Exists for measurements, and for
@@ -191,6 +195,12 @@ rest.
 Scratch space honors
 .BR TMPDIR .
 .SH ENVIRONMENT
+.TP
+.B HZ_NO_RANKS
+Set to anything but 0 and mode
+.B modell
+packs token ids without their rank table. It exists to measure what the
+table is worth; on 12.6 million Qwen ids it is 7 % of the archive.
 .TP
 .B HZ_TIMING
 Set to anything and

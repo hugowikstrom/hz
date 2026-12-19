@@ -708,9 +708,135 @@ int tsr_stride(const u8 *d, size_t n) {
     return best;
 }
 
-// One chunk: a stride byte, then the planes through zstd.  A stride of 1 is
-// an honest "nothing to de-interleave" and still decodes.
-Byte tsr_chunk_pack(const u8 *d, size_t n, int stride) {
+// --- rank coding: token ids ---------------------------------------------------
+//
+// A tokenised corpus is an array of fixed-width integers too, but nothing
+// like weights: the VALUES repeat, heavily and unevenly, and the bytes of a
+// value mean nothing apart.  De-interleaving makes it worse - MEASURED on
+// 12.6 million Qwen ids stored as uint32, 16 426 615 bytes in planes
+// against 12 904 235 flat.  What helps is to stop spending four bytes on
+// "the": each value is replaced by its rank in the block's own frequency
+// order and the rank is written as a varint, so the common ids are one
+// byte and the LZ stage sees a text again.  The same ids: 12 099 030,
+// table included, and zstd -22 gets there in a fifth of the time because
+// it is handed 40 % of the bytes.
+//
+// A static order-1 model with rANS was measured for this slot and lost.
+// The empirical order-1 entropy is 6.03 bits/token against the 7.65 this
+// reaches, but it is spread over 2.2 million distinct pairs, and a table
+// of those shipped in the archive costs more than it saves.
+//
+// The table is one per block, not one per chunk: at 150 000 ids it is
+// 165 kB packed, which is 1.4 % of a 50 MB corpus and nothing of a 50 GB
+// one - but it would be that 1.4 % again in every chunk.
+constexpr u8  TSR_TOK        = 0x40;      // chunk mode bit: ranks as varints
+constexpr u8  TSR_FLAG_RANKS = 1;         // header flag: a rank table follows
+constexpr u32 TSR_RANK_MAX   = 1u << 24;  // values at or above this are not ids
+constexpr u64 TSR_PACK_NEED  = (u64)480 << 20;  // one chunk through zstd -22, measured 440
+
+struct TsrRanks {
+    int width = 0;                 // 2 or 4; 0 = no table
+    std::vector<u32> by_rank;      // rank  -> value
+    std::vector<u32> rank_of;      // value -> rank (pack side only)
+};
+
+inline u32 tsr_elem(const u8 *p, int w) {
+    return w == 2 ? (u32)p[0] | (u32)p[1] << 8
+                  : (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+}
+
+// Count every element of the block at width w and order the values by
+// frequency.  Refuses - cheaply - anything that cannot be a token stream:
+// a 32-bit float has its exponent in the top byte, so the first weight
+// read at width 4 is already past TSR_RANK_MAX and the scan stops there.
+bool tsr_ranks_build(const u8 *d, size_t n, int w, TsrRanks &r) {
+    const size_t m = n / (size_t)w;
+    if (m < (1u << 15)) return false;              // a table would cost more than it saves
+    u32 top = 0;
+    if (w == 2) top = 0xffff;
+    else for (size_t i = 0; i < m; i++) {
+        const u32 v = tsr_elem(d + i * 4, 4);
+        if (v >= TSR_RANK_MAX) return false;
+        if (v > top) top = v;
+    }
+    std::vector<u64> count((size_t)top + 1, 0);
+    for (size_t i = 0; i < m; i++) count[tsr_elem(d + i * (size_t)w, w)]++;
+    r.by_rank.clear();
+    for (u32 v = 0; v <= top; v++) if (count[v]) r.by_rank.push_back(v);
+    // Ties broken by value, so the table - and therefore the archive - does
+    // not depend on the sort or on how many threads packed it.
+    std::sort(r.by_rank.begin(), r.by_rank.end(), [&](u32 x, u32 y) {
+        return count[x] != count[y] ? count[x] > count[y] : x < y;
+    });
+    r.rank_of.assign((size_t)top + 1, 0);
+    for (size_t k = 0; k < r.by_rank.size(); k++) r.rank_of[r.by_rank[k]] = (u32)k;
+    r.width = w;
+    return true;
+}
+
+// Ranks as LEB128 varints, then the bytes that are not a whole element.
+Byte tsr_rank_encode(const u8 *d, size_t n, const TsrRanks &r) {
+    const size_t w = (size_t)r.width, m = n / w;
+    Byte out;
+    out.reserve(m + m / 2 + w);
+    for (size_t i = 0; i < m; i++) {
+        u32 v = r.rank_of[tsr_elem(d + i * w, r.width)];
+        while (v >= 128) { out.push_back((u8)(v | 128)); v >>= 7; }
+        out.push_back((u8)v);
+    }
+    out.insert(out.end(), d + m * w, d + n);
+    return out;
+}
+
+void tsr_rank_decode(const u8 *p, size_t pn, const TsrRanks &r, u8 *out, size_t n) {
+    const size_t w = (size_t)r.width, m = n / w, tail = n - m * w;
+    const u8 *end = p + pn;
+    const u32 limit = (u32)r.by_rank.size();
+    for (size_t i = 0; i < m; i++) {
+        u32 v = 0;
+        int shift = 0;
+        for (;;) {
+            if (p >= end || shift > 28) throw Error("tsr: a rank runs off its chunk");
+            const u8 c = *p++;
+            v |= (u32)(c & 127) << shift;
+            if (!(c & 128)) break;
+            shift += 7;
+        }
+        if (v >= limit) throw Error("tsr: a rank outside the table");
+        const u32 x = r.by_rank[v];
+        out[0] = (u8)x; out[1] = (u8)(x >> 8);
+        if (w == 4) { out[2] = (u8)(x >> 16); out[3] = (u8)(x >> 24); }
+        out += w;
+    }
+    if ((size_t)(end - p) != tail) throw Error("tsr: chunk has the wrong length");
+    if (tail) memcpy(out, p, tail);
+}
+
+// Pick the width the block's table is built for, if any: the one whose
+// ranks pack smallest on a sample from the middle, and only if that beats
+// the same sample left alone.  Whether each CHUNK then uses the table is
+// the chunk's own decision.
+void tsr_ranks_choose(const u8 *d, size_t n, TsrRanks &best) {
+    best = TsrRanks();
+    const char *off = getenv("HZ_NO_RANKS");
+    if (off && *off && strcmp(off, "0")) return;
+    const size_t look = std::min<size_t>(n, 4u << 20) & ~(size_t)7;
+    if (look < (1u << 16)) return;
+    const u8 *s = d + (((n - look) / 2) & ~(size_t)7);
+    size_t bar = zstd_compress("zstd3", s, look, 1).size();
+    for (int w : {2, 4}) {
+        TsrRanks r;
+        if (!tsr_ranks_build(d, n, w, r)) continue;
+        Byte e = tsr_rank_encode(s, look, r);
+        const size_t z = zstd_compress("zstd3", e.data(), e.size(), 1).size();
+        if ((double)z < (double)bar * 0.99) { bar = z; best = std::move(r); }
+    }
+}
+
+// One chunk: a mode byte, then a zstd frame.  Modes 1..8 are a stride (1 is
+// an honest "nothing to de-interleave"); TSR_TOK | width is rank coding.
+Byte tsr_chunk_pack(const u8 *d, size_t n, int stride, const TsrRanks *ranks) {
+    bool tok = false;
     if (stride <= 0) {
         // Decided by trial, not by estimate.  The entropy of the planes says
         // whether a width is plausible; it does not say what an LZ coder
@@ -730,14 +856,27 @@ Byte tsr_chunk_pack(const u8 *d, size_t n, int stride) {
             const size_t z = zstd_compress("zstd3", t.data(), n, 1).size();
             if ((double)z < bar && z < best) { best = z; stride = w; }
         }
+        if (ranks && ranks->width && n >= (size_t)ranks->width * 64) {
+            Byte e = tsr_rank_encode(d, n, *ranks);
+            const size_t z = zstd_compress("zstd3", e.data(), e.size(), 1).size();
+            if ((double)z < bar && z < best) { best = z; tok = true; }
+        }
     }
-    Byte planes;
+    Byte work;
     const u8 *src = d;
-    if (stride > 1) { planes.resize(n); tsr_split(d, n, stride, planes.data()); src = planes.data(); }
-    Byte body = zstd_compress("zstd22", src, n, 1);
+    size_t len = n;
+    u8 mode = (u8)stride;
+    if (tok) {
+        work = tsr_rank_encode(d, n, *ranks);
+        src = work.data(); len = work.size();
+        mode = (u8)(TSR_TOK | ranks->width);
+    } else if (stride > 1) {
+        work.resize(n); tsr_split(d, n, stride, work.data()); src = work.data();
+    }
+    Byte body = zstd_compress("zstd22", src, len, 1);
     Byte out;
     out.reserve(1 + body.size());
-    out.push_back((u8)stride);
+    out.push_back(mode);
     out.insert(out.end(), body.begin(), body.end());
     return out;
 }
@@ -750,29 +889,60 @@ Byte tsr_chunk_pack(const u8 *d, size_t n, int stride) {
 // cutting costs almost nothing in size and buys every core in both
 // directions.
 //
-// The stride is chosen PER CHUNK.  A GGUF file holds tensors of several
+// The transform is chosen PER CHUNK.  A GGUF file holds tensors of several
 // types - fp16 matrices beside quantised ones beside a metadata header -
 // and tensor data is aligned in the file, so a chunk keeps its phase.  Each
-// chunk therefore declines or accepts the transform on its own evidence,
-// which gets most of what parsing the header would give without trusting a
-// header.
+// chunk therefore declines or accepts on its own evidence, which gets most
+// of what parsing the header would give without trusting a header.
+//
+// Layout, every integer little-endian:
+//   "TSRP1"  version  backend  flags
+//   u64 raw length   u64 chunk size   u64 chunk count
+//   u64 packed length of each chunk
+//   if flags & 1:  u64 length, then a zstd frame holding the rank table -
+//                  width (1 byte), count (u32), count values of that width
+//   the chunks, each a mode byte and a zstd frame
 Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
     const size_t K = n ? (n + TSR_CHUNK - 1) / TSR_CHUNK : 0;
+    TsrRanks ranks;
+    if (stride <= 0) tsr_ranks_choose(d, n, ranks);
     std::vector<Byte> parts(K);
     shard_parallel(K, threads, [&](size_t i) {
         const size_t off = i * TSR_CHUNK;
-        parts[i] = tsr_chunk_pack(d + off, std::min(TSR_CHUNK, n - off), stride);
+        // zstd -22 keeps its match finder's tables per chunk, and they are
+        // not small: MEASURED, 920 MiB peak packing 256 MiB on one thread
+        // and 3 992 MiB on eight, so about 440 MiB a thread.  Twenty-four
+        // of those is more than this machine has free on an ordinary day,
+        // so the chunks queue at the same gate as the context mixers.  The
+        // decoder needs none of it and is not gated.
+        nvcm_gate.take(TSR_PACK_NEED);
+        struct Release { MemoryGate &g; ~Release() { g.release(TSR_PACK_NEED); } } rel{nvcm_gate};
+        parts[i] = tsr_chunk_pack(d + off, std::min(TSR_CHUNK, n - off), stride, &ranks);
     });
+    // A table no chunk wanted is not shipped.
+    bool used = false;
+    for (const Byte &c : parts) if (c[0] & TSR_TOK) used = true;
+    Byte table;
+    if (used) {
+        Byte t;
+        const u32 cnt = (u32)ranks.by_rank.size();
+        t.push_back((u8)ranks.width);
+        for (int k = 0; k < 4; k++) t.push_back((u8)(cnt >> (8 * k)));
+        for (u32 v : ranks.by_rank)
+            for (int k = 0; k < ranks.width; k++) t.push_back((u8)(v >> (8 * k)));
+        table = zstd_compress("zstd22", t.data(), t.size(), 1);
+    }
     Byte out;
     out.insert(out.end(), TSR_MAGIC, TSR_MAGIC + 5);
     out.push_back(TSR_VER);
     out.push_back(TSR_BE_ZSTD22);
-    out.push_back(0);                             // reserved, must be zero
+    out.push_back(used ? TSR_FLAG_RANKS : 0);
     auto u64v = [&](u64 v) { for (int i = 0; i < 8; i++) out.push_back((u8)(v >> (8 * i))); };
     u64v((u64)n);
     u64v((u64)TSR_CHUNK);
     u64v((u64)K);
     for (const Byte &c : parts) u64v((u64)c.size());
+    if (used) { u64v((u64)table.size()); out.insert(out.end(), table.begin(), table.end()); }
     for (Byte &c : parts) { out.insert(out.end(), c.begin(), c.end()); Byte().swap(c); }
     return out;
 }
@@ -781,7 +951,8 @@ Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
     if (n < TSR_HDR || memcmp(d, TSR_MAGIC, 5))
         throw Error("tsr: broken container");
     if (d[5] != TSR_VER) throw Error("tsr: unknown container version");
-    if (d[6] != TSR_BE_ZSTD22 || d[7] != 0) throw Error("tsr: unknown backend");
+    if (d[6] != TSR_BE_ZSTD22) throw Error("tsr: unknown backend");
+    if (d[7] & ~TSR_FLAG_RANKS) throw Error("tsr: unknown container flags");
     size_t i = 8;
     auto u64v = [&]() { u64 v = 0; for (int k = 0; k < 8; k++) v |= (u64)d[i + k] << (8 * k); i += 8; return v; };
     const u64 raw = u64v(), chunk = u64v(), K = u64v();
@@ -790,6 +961,27 @@ Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
         throw Error("tsr: implausible chunk table");
     std::vector<u64> clen(K), coff(K);
     for (u64 k = 0; k < K; k++) clen[k] = u64v();
+    TsrRanks ranks;
+    if (d[7] & TSR_FLAG_RANKS) {
+        if (n - i < 8) throw Error("tsr: the rank table is cut short");
+        const u64 tl = u64v();
+        if (tl > n - i) throw Error("tsr: the rank table overruns the container");
+        // The frame says how large the table is; the largest honest one is
+        // 2^24 four-byte values, and nothing beyond that is allocated for.
+        const unsigned long long claim = ZSTD_getFrameContentSize(d + i, tl);
+        if (claim == ZSTD_CONTENTSIZE_UNKNOWN || claim == ZSTD_CONTENTSIZE_ERROR ||
+            claim < 5 || claim > 5 + (u64)TSR_RANK_MAX * 4)
+            throw Error("tsr: implausible rank table");
+        Byte t = zstd_decompress(d + i, tl, claim);
+        i += tl;
+        const int w = t.size() >= 5 ? t[0] : 0;
+        const u32 cnt = t.size() >= 5 ? (u32)t[1] | (u32)t[2] << 8 | (u32)t[3] << 16 | (u32)t[4] << 24 : 0;
+        if ((w != 2 && w != 4) || cnt > TSR_RANK_MAX || t.size() != 5 + (u64)cnt * w)
+            throw Error("tsr: broken rank table");
+        ranks.width = w;
+        ranks.by_rank.resize(cnt);
+        for (u32 k = 0; k < cnt; k++) ranks.by_rank[k] = tsr_elem(t.data() + 5 + (size_t)k * w, w);
+    }
     u64 pos = i;
     for (u64 k = 0; k < K; k++) {
         if (clen[k] < 1 || clen[k] > n - pos) throw Error("tsr: chunk lengths overrun the container");
@@ -799,7 +991,16 @@ Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
     Byte out(raw);
     shard_parallel(K, threads, [&](size_t k) {
         const u64 roff = k * chunk, rlen = std::min<u64>(chunk, raw - roff);
-        const int stride = d[coff[k]];
+        const u8 mode = d[coff[k]];
+        if (mode & TSR_TOK) {
+            const int w = mode & ~TSR_TOK;
+            if (!ranks.width || w != ranks.width) throw Error("tsr: a chunk asks for a rank table that is not there");
+            // A rank is at most five bytes, so the packed chunk has a ceiling.
+            Byte e = zstd_decompress(d + coff[k] + 1, clen[k] - 1, (rlen / w) * 5 + rlen % w + 1);
+            tsr_rank_decode(e.data(), e.size(), ranks, out.data() + roff, rlen);
+            return;
+        }
+        const int stride = mode;
         if (stride < 1 || stride > 8) throw Error("tsr: implausible element width");
         Byte planes = zstd_decompress(d + coff[k] + 1, clen[k] - 1, rlen);
         if (planes.size() != rlen) throw Error("tsr: chunk has the wrong length");
@@ -936,7 +1137,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         const int stride = tsr_stride(probe.data(), pn);
         if (stride > 0) {
             const size_t flat = zstd_compress("zstd22", probe.data(), pn, 1).size();
-            const size_t tb = tsr_chunk_pack(probe.data(), pn, stride).size();
+            const size_t tb = tsr_chunk_pack(probe.data(), pn, stride, nullptr).size();
             if (tb < flat && (double)tb < (double)cheap_ref * CM_MARGIN) {
                 if (xz_margin) *xz_margin = 1.0;
                 return "tsr";

@@ -195,6 +195,42 @@ if [ "$(stat -c%s "$bits/m-j1.hz")" = "$ts" ] && cmp -s "$bits/fp16.bin" "$bits/
 then pass "modell: -j 1 and -j N write the same size and both restore"
 else fail "modell: the thread count changed the result"; fi
 
+# Token ids: a Zipf draw over a shuffled vocabulary, so the common ids are
+# scattered over the whole range the way a real tokenizer's are, stored as
+# uint32 with three stray bytes on the end.  Rank coding has to be chosen,
+# has to beat the same container without its table, and must not be chosen
+# for the weights above.
+python3 - "$bits" <<'PY'
+import random, struct, sys, pathlib, itertools
+random.seed(20261219)
+V = 50_000
+ids = list(range(V)); random.shuffle(ids)
+cum = list(itertools.accumulate(1.0 / (k + 1) for k in range(V)))
+seq = random.choices(ids, cum_weights=cum, k=600_000)
+(pathlib.Path(sys.argv[1]) / 'ids.bin').write_bytes(struct.pack('<%dI' % len(seq), *seq) + b'\x07\x08\x09')
+PY
+mkdir -p "$bits/modtok" && cp "$bits/ids.bin" "$bits/modtok/"
+"$hz" pack "$bits/modtok" "$bits/tok.hz" --mode modell -q
+HZ_NO_RANKS=1 "$hz" pack "$bits/modtok" "$bits/tok-flat.hz" --mode modell -q
+"$hz" pack "$bits/modtok" "$bits/tok-j1.hz" --mode modell -j 1 -q
+ks=$(stat -c%s "$bits/tok.hz"); fs=$(stat -c%s "$bits/tok-flat.hz")
+if "$hz" unpack "$bits/tok.hz" "$bits/tok.ut" -q && cmp -s "$bits/ids.bin" "$bits/tok.ut/modtok/ids.bin" \
+   && "$hz" unpack "$bits/tok-flat.hz" "$bits/tok-flat.ut" -q && cmp -s "$bits/ids.bin" "$bits/tok-flat.ut/modtok/ids.bin"
+then pass "modell: token ids restored bit for bit, with the rank table and without"
+else fail "modell: token ids did not come back"; fi
+if [ "$ks" -lt $((fs * 95 / 100)) ]
+then pass "modell: rank-coded ids are at least 5 % under the same container flat ($ks < $fs)"
+else fail "modell: rank coding did not pay ($ks vs $fs)"; fi
+# The register at the tail differs between any two packs of the same tree,
+# so the comparison is of the block: everything but the last 4 kB.
+if [ "$ks" = "$(stat -c%s "$bits/tok-j1.hz")" ] && cmp -s -n $((ks - 4096)) "$bits/tok.hz" "$bits/tok-j1.hz"
+then pass "modell: the rank table does not depend on the thread count (blocks identical)"
+else fail "modell: -j 1 and -j N wrote different token archives"; fi
+"$hz" pack "$bits/mod16" "$bits/m-nr.hz" --codec tensor -q; HZ_NO_RANKS=1 "$hz" pack "$bits/mod16" "$bits/m-nr2.hz" --codec tensor -q
+if [ "$(stat -c%s "$bits/m-nr.hz")" -le "$(stat -c%s "$bits/m-nr2.hz")" ]
+then pass "modell: the rank table never makes weights larger"
+else fail "modell: weights grew with the rank table on"; fi
+
 # A flipped byte in the payload must be refused, by the container or by the
 # register's checksum - never handed back as weights.
 python3 - "$bits/m-t.hz" "$bits/m-bad.hz" <<'PY'
