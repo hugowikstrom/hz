@@ -63,8 +63,8 @@ def main():
         ('embd.weight',  [256, 900], 1,  floats(rng, 900, 256, 'e')),
         ('pos.weight',   [64, 300],  0,  floats(rng, 300, 64, 'f')),
         ('norm.bias',    [64],       0,  floats(rng, 1, 64, 'f')),
-        ('blk.q5.weight', [256, 1200], 13, q5k(rng, 1200)),
-        ('blk.q6.weight', [256, 700],  14, q6k(rng, 700)),
+        ('blk.q5.weight', [256, 12000], 13, q5k(rng, 12000)),
+        ('blk.q6.weight', [256, 10000], 14, q6k(rng, 10000)),
         ('ids',          [1000],     26, struct.pack('<1000i', *[rng.randrange(50000) for _ in range(1000)])),
     ]
     align = 32

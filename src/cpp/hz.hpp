@@ -100,6 +100,27 @@ std::string lower(std::string s);
 std::string extension_of(const std::string &path);   // ".PNG" -> ".png"
 std::string hex(const u8 *d, size_t n);
 void blake2b128(const u8 *data, size_t n, u8 out[16]);
+// The same digest fed a piece at a time, for a file that is never whole in
+// memory.
+struct Blake2b {
+    u64 h[8]; u8 buf[128]; size_t fill = 0; u64 t = 0;
+    Blake2b();
+    void update(const u8 *d, size_t n);
+    void final(u8 out[16]);
+};
+
+// A file mapped read-only.  What it holds is page cache, which the kernel
+// takes back under pressure - unlike a vector, which it would have to swap.
+struct Mapped {
+    const u8 *p = nullptr; size_t n = 0;
+    Mapped() {}
+    explicit Mapped(const std::string &path);
+    ~Mapped();
+    Mapped(Mapped &&o) noexcept : p(o.p), n(o.n) { o.p = nullptr; o.n = 0; }
+    Mapped &operator=(Mapped &&o) noexcept;
+    Mapped(const Mapped &) = delete;
+    Mapped &operator=(const Mapped &) = delete;
+};
 
 Byte read_file(const std::string &path);
 void write_file(const std::string &path, const u8 *d, size_t n);

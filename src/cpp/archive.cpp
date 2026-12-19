@@ -672,6 +672,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         Building &b = blocks[k];
         std::string cod = o.codec.empty() ? b.b.codec : o.codec;
         double margin = 1.0;      // 1.0: no probe was run
+        const bool tensor_probe = cod == "probe-tensor";
         if (cod.rfind("probe", 0) == 0) {
             auto it = probe_answer.find(b.b.cls);
             if (it != probe_answer.end()) { cod = it->second.first; margin = it->second.second; }
@@ -682,12 +683,19 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         }
         // In mode `modell` the probe speaks for a whole class, but whether
         // a block has a tensor table is a fact about that block: a GGUF
-        // file goes to the weight coder and anything else stays in the
-        // tensor container, whichever of the two the class's first block
-        // happened to be.  Only a probed answer is revised - a forced
-        // --codec is what it says.
-        if (o.codec.empty() && (cod == "tsr" || cod == "wts"))
-            cod = wts_wants(b.raw.data(), b.raw.size()) ? "wts" : "tsr";
+        // file goes to the weight coder and anything else stays with what
+        // the probe said, whichever kind the class's first block happened
+        // to be.  The weight coder is not asked through the probe at all:
+        // the probe judges by zstd on a sample, and quantised weights are
+        // exactly the data zstd calls incompressible - MEASURED, a 4.6 MiB
+        // GGUF of Q5_K and Q6_K records came back as `zstd3` at x1.02 where
+        // the weight coder makes x1.05.  It stores what it cannot shrink,
+        // part by part, so nothing is lost by asking it first.  Only a
+        // probed answer is revised - a forced --codec is what it says.
+        if (o.codec.empty() && tensor_probe) {
+            if (wts_wants(b.raw.data(), b.raw.size())) cod = "wts";
+            else if (cod == "wts") cod = "tsr";
+        }
         // Portable archives may only write {ra, xz9e, xz9e-j0}: what a
         // pure-stdlib Python reader can decode (the lzma module). The probe
         // still ran with its full candidate set — it only guides the choice

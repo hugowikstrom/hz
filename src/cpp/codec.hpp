@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Block codecs: compression, decompression and codec selection.
 #pragma once
+#include <functional>
+#include <cstdio>
 #include "hz.hpp"
 
 namespace hz {
@@ -46,6 +48,14 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
 bool wts_wants(const u8 *d, size_t n);
 Byte wts_compress(const u8 *d, size_t n, int threads);
 Byte wts_decompress(const u8 *d, size_t n, u64 raw_len, int threads);
+// The same container to and from a file, a window of parts at a time: for a
+// block that does not fit in memory beside its packed form.  The bytes are
+// those of wts_compress.  wts_pack_threads() cuts a thread count to what
+// the free memory carries.
+u64  wts_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::string &what);
+void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
+                       const std::function<void(const u8 *, size_t)> &sink);
+int  wts_pack_threads(int threads);
 
 constexpr size_t PROBE_BYTES = 4u << 20;
 

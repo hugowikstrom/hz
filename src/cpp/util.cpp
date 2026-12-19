@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
 #include <cstdarg>
 #include <algorithm>
 
@@ -139,7 +141,51 @@ void blake2b128(const u8 *data, size_t n, u8 out[16]) {
         for (int b = 0; b < 8; b++) out[i*8 + b] = (u8)(h[i] >> (8*b));
 }
 
+Blake2b::Blake2b() {
+    for (int i = 0; i < 8; i++) h[i] = IV[i];
+    h[0] ^= 0x01010000ULL ^ 16ULL;
+}
+
+// The last block is hashed with a flag, so a full buffer is only spent once
+// more bytes are known to follow it.
+void Blake2b::update(const u8 *d, size_t n) {
+    while (n) {
+        if (fill == 128) { t += 128; b2b_round(h, buf, t, false); fill = 0; }
+        if (fill == 0) {
+            while (n > 128) { t += 128; b2b_round(h, d, t, false); d += 128; n -= 128; }
+        }
+        const size_t k = std::min(n, (size_t)128 - fill);
+        memcpy(buf + fill, d, k); fill += k; d += k; n -= k;
+    }
+}
+
+void Blake2b::final(u8 out[16]) {
+    memset(buf + fill, 0, 128 - fill); t += fill;
+    b2b_round(h, buf, t, true);
+    for (int i = 0; i < 2; i++)
+        for (int b = 0; b < 8; b++) out[i*8 + b] = (u8)(h[i] >> (8*b));
+}
+
 // --- files ------------------------------------------------------------------
+Mapped::Mapped(const std::string &path) {
+    const int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) throw Error(path + ": cannot open");
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); throw Error(path + ": cannot map"); }
+    n = (size_t)st.st_size;
+    if (n) {
+        void *m = mmap(nullptr, n, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (m == MAP_FAILED) { close(fd); n = 0; throw Error(path + ": cannot map"); }
+        p = (const u8 *)m;
+    }
+    close(fd);
+}
+Mapped::~Mapped() { if (p) munmap((void *)p, n); }
+Mapped &Mapped::operator=(Mapped &&o) noexcept {
+    if (this != &o) { if (p) munmap((void *)p, n); p = o.p; n = o.n; o.p = nullptr; o.n = 0; }
+    return *this;
+}
+
 Byte read_file(const std::string &path) {
     FILE *f = fopen(path.c_str(), "rb");
     if (!f) throw Error(path + ": cannot open");

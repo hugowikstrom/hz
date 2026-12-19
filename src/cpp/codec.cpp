@@ -1282,15 +1282,7 @@ Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
         return out;
     }
     if (codec == "tsr")  return tsr_compress(d, n, threads, 0);
-    if (codec == "wts") {
-        // A part being packed holds its planes, its contexts and two
-        // candidate outputs: about twelve times its 16 MiB at the worst (a
-        // record part tried both ways).  The pool is cut to what the
-        // machine has free rather than left to find out.
-        const int want = threads > 0 ? threads : (int)std::max(1u, std::thread::hardware_concurrency());
-        const int cap = (int)std::max<u64>(1, free_memory() / 2 / ((u64)192 << 20));
-        return wts_compress(d, n, std::min(want, cap));
-    }
+    if (codec == "wts")  return wts_compress(d, n, wts_pack_threads(threads));
     if (codec.rfind("zstd", 0) == 0) return zstd_compress(codec, d, n, threads);
     throw Error("unknown codec: " + codec);
 }
@@ -1316,6 +1308,16 @@ Byte decompress(const std::string &codec, const u8 *d, size_t n, u64 raw_len,
     if (codec == "wts")  return wts_decompress(d, n, raw_len, threads);
     if (codec.rfind("zstd", 0) == 0) return zstd_decompress(d, n, raw_len);
     throw Error("unknown codec: " + codec);
+}
+
+// A part being packed holds its planes, its contexts and two candidate
+// outputs: about twelve times its 16 MiB at the worst (a record part tried
+// both ways).  The pool is cut to what the machine has free rather than left
+// to find out.
+int wts_pack_threads(int threads) {
+    const int want = threads > 0 ? threads : (int)std::max(1u, std::thread::hardware_concurrency());
+    const int cap = (int)std::max<u64>(1, free_memory() / 2 / ((u64)192 << 20));
+    return std::min(want, cap);
 }
 
 // --- the probe --------------------------------------------------------------
