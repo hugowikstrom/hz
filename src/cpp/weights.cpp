@@ -89,7 +89,7 @@ constexpr int    WTS_R    = 12;            // a row or column strays this far at
 constexpr double WTS_BAR  = 0.99;          // a context is coded when it saves 1 %
 constexpr int    WTS_CLASSES = 32;         // tables a record's places may share out
 constexpr u8     WTS_VER  = 2;             // 2: every part carries the sum of its bytes
-constexpr u8     WTS_RAW = 0, WTS_ZSTD = 1, WTS_FLOAT = 2, WTS_RECORD = 4;   // 3: retired, see wts_record_pack
+constexpr u8     WTS_RAW = 0, WTS_ZSTD = 1, WTS_FLOAT = 2, WTS_RECORD = 4, WTS_REPEAT = 5;   // 3: retired, see wts_record_pack
 constexpr u16    WTS_NOSRC = 0xFFFF;
 const char WTS_MAGIC[5] = {'W','T','S','P','1'};
 constexpr size_t WTS_HDR = 5 + 3 + 8 + 4;  // magic, version, 0, 0, raw length, part count
@@ -1127,14 +1127,75 @@ bool st_tensors(const u8 *d, size_t n, u64 &data_start, std::vector<GTensor> &ts
     return true;
 }
 
+// --- reading whisper.cpp's ggml ------------------------------------------------------
+// The format GGUF replaced, still what whisper.cpp ships its models in:
+//
+//   "lmgg"   eleven int32 of hyperparameters
+//   int32 n_mel, n_fft, and that many float32 of mel filters
+//   int32 count, and that many (uint32 length, bytes) of vocabulary
+//   then, to the end of the file, per tensor:
+//     int32 dimensions, name length, type;  the dimensions;  the name;  the data
+//
+// There is no table and no alignment: where a tensor ends is known only from
+// its type and size, so a type this reader has no size for ends the walk -
+// and the file is then not taken at all, rather than half understood.  The
+// walk has to land exactly on the end of the block, or stop inside the last
+// tensor of a block that holds only the front of a file.
+bool ggml_tensors(const u8 *d, size_t n, u64 &data_start, std::vector<GTensor> &ts) {
+    size_t p = 0;
+    auto i32 = [&](i64 &v) { if (n - p < 4) return false; int32_t x; memcpy(&x, d + p, 4); p += 4; v = x; return true; };
+    if (n < 64 || memcmp(d, "lmgg", 4)) return false;
+    p = 4;
+    i64 hp[11];
+    for (i64 &h : hp) if (!i32(h) || h < 0 || h > (1 << 24)) return false;
+    i64 n_mel, n_fft, n_vocab;
+    if (!i32(n_mel) || !i32(n_fft) || n_mel < 0 || n_fft < 0 || n_mel > 4096 || n_fft > 65536) return false;
+    if ((u64)n_mel * (u64)n_fft * 4 > n - p) return false;
+    p += (size_t)(n_mel * n_fft * 4);
+    if (!i32(n_vocab) || n_vocab < 0 || n_vocab > (1 << 22)) return false;
+    for (i64 k = 0; k < n_vocab; k++) {
+        i64 len; if (!i32(len) || len < 0 || len > 4096 || (u64)len > n - p) return false;
+        p += (size_t)len;
+    }
+    // bytes per block of weights, weights per block - by llama.cpp's type ids
+    static const struct { u32 type; u32 bytes, per; } sizes[] = {
+        { 0, 4, 1 }, { 1, 2, 1 }, { 2, 18, 32 }, { 3, 20, 32 }, { 6, 22, 32 }, { 7, 24, 32 }, { 8, 34, 32 },
+        { 10, 84, 256 }, { 11, 110, 256 }, { 12, 144, 256 }, { 13, 176, 256 }, { 14, 210, 256 }, { 15, 292, 256 } };
+    data_start = 0;
+    while (p < n) {
+        i64 nd, name, type;
+        if (!i32(nd) || !i32(name) || !i32(type) || nd < 1 || nd > 4 || name < 1 || name > 512) return false;
+        GTensor t; u64 elems = 1;
+        for (i64 k = 0; k < nd; k++) {
+            i64 x; if (!i32(x) || x < 1) return false;
+            if (elems > (UINT64_MAX >> 1) / (u64)x) return false;
+            elems *= (u64)x; t.dims.push_back((u64)x);
+        }
+        if ((u64)name > n - p) return false;
+        p += (size_t)name;
+        const u32 ty = (u32)type; u64 bytes = 0;
+        for (const auto &z : sizes) if (z.type == ty && elems % z.per == 0) bytes = elems / z.per * z.bytes;
+        if (!bytes) return false;
+        t.type = ty; t.off = p; t.bytes = std::min<u64>(bytes, n - p);
+        ts.push_back(t);
+        if (bytes > n - p) break;                  // the block ends inside this tensor
+        p += (size_t)bytes;
+    }
+    return !ts.empty();
+}
+
 // Either kind of file, by what it starts with.
 bool wts_tensors(const u8 *d, size_t n, u64 &data_start, std::vector<GTensor> &ts) {
     if (gguf_tensors(d, n, data_start, ts)) return true;
     ts.clear();
+    if (ggml_tensors(d, n, data_start, ts)) return true;
+    ts.clear();
     return st_tensors(d, n, data_start, ts);
 }
 
-struct WPart { u8 kind; u64 off, len; int w; u32 type; size_t cols, B; const WtsLayout *learned = nullptr; };
+// B2 and learned2: a second record size to try, see the plan.
+struct WPart { u8 kind; u64 off, len; int w; u32 type; size_t cols, B; const WtsLayout *learned = nullptr;
+               size_t B2 = 0; const WtsLayout *learned2 = nullptr; };
 
 // Cut a block into parts.  A GGUF file: the header, then every tensor in
 // file order - floats in pieces of whole rows, quantised tensors in pieces
@@ -1145,7 +1206,7 @@ void wts_plan(const u8 *d, size_t n, std::vector<WPart> &parts) {
     u64 data_start = 0; std::vector<GTensor> ts; u64 at = 0;
     auto fill = [&](u64 upto) {
         for (; at < upto; at += std::min<u64>(WTS_PART, upto - at))
-            parts.push_back({ WTS_ZSTD, at, std::min<u64>(WTS_PART, upto - at), 0, 0, 0, 0, nullptr });
+            parts.push_back({ WTS_ZSTD, at, std::min<u64>(WTS_PART, upto - at), 0, 0, 0, 0, nullptr, 0, nullptr });
     };
     if (!wts_tensors(d, n, data_start, ts)) { fill(n); return; }
     fill(data_start);
@@ -1164,7 +1225,7 @@ void wts_plan(const u8 *d, size_t n, std::vector<WPart> &parts) {
             const u64 rowb = cols ? (u64)cols * w : (u64)w;
             const u64 step = std::max<u64>(rowb, WTS_PART / rowb * rowb);
             for (u64 o = 0; o < bytes; o += step)
-                parts.push_back({ WTS_FLOAT, start + o, std::min<u64>(step, bytes - o), w, t.type, cols, 0, nullptr });
+                parts.push_back({ WTS_FLOAT, start + o, std::min<u64>(step, bytes - o), w, t.type, cols, 0, nullptr, 0, nullptr });
             at = start + bytes;
             continue;
         }
@@ -1182,10 +1243,19 @@ void wts_plan(const u8 *d, size_t n, std::vector<WPart> &parts) {
             else if (t.type == 13) B = 176;
             else if (t.type == 14) B = 210;
         }
+        // The formats older than the K-quants pack 32 weights to a block,
+        // and eight identical blocks are one "record" by the rule above.
+        // Both sizes are tried on every part.  The block is the unit a
+        // repeat is counted in (wts_part_pack) and gives each place eight
+        // times the statistics; the record of eight lets a place lean on
+        // the block next door, which MEASURED on bge-m3 Q8_0 is worth
+        // 0.24 % - the scale of one block says something of its neighbour.
+        size_t B2 = 0;
+        if (B && B % 8 == 0 && (t.type == 2 || t.type == 3 || t.type == 6 || t.type == 7 || t.type == 8)) B2 = B / 8;
         if (B) {
             const u64 step = std::max<u64>(B, WTS_PART / B * B);
             for (u64 o = 0; o < t.bytes; o += step)
-                parts.push_back({ WTS_RECORD, start + o, std::min<u64>(step, t.bytes - o), 0, t.type, 0, B, nullptr });
+                parts.push_back({ WTS_RECORD, start + o, std::min<u64>(step, t.bytes - o), 0, t.type, 0, B, nullptr, B2, nullptr });
             at = start + t.bytes;
         }
         // No model: the bytes are picked up by the next fill().
@@ -1193,23 +1263,117 @@ void wts_plan(const u8 *d, size_t n, std::vector<WPart> &parts) {
     fill(n);
 }
 
-Byte wts_part_pack(const u8 *d, const WPart &p, u8 &kind) {
-    Byte o; kind = p.kind; const u8 *s = d + p.off;
-    if (p.kind == WTS_FLOAT) o = wts_float_pack(s, p.len, p.w, p.cols, (int)p.type);
+// One part by its own model, from s: the bytes the plan gave it, or what is
+// left of them once the repeats are out.
+Byte wts_model_pack(const u8 *s, size_t len, const WPart &p, u8 &kind) {
+    Byte o; kind = p.kind;
+    if (p.kind == WTS_FLOAT) o = wts_float_pack(s, len, p.w, p.cols, (int)p.type);
     else if (p.kind == WTS_RECORD) {
-        o = wts_record_pack(s, p.len, p.B, nullptr);
+        o = wts_record_pack(s, len, p.B, nullptr);
         // HZ_NO_LAYOUT is a measurement switch: places only, nothing learned.
-        if (p.learned && p.learned->any() && !getenv("HZ_NO_LAYOUT")) {
-            Byte t = wts_record_pack(s, p.len, p.B, p.learned); if (t.size() < o.size()) o.swap(t);
+        const bool layouts = !getenv("HZ_NO_LAYOUT");
+        if (p.learned && p.learned->any() && layouts) {
+            Byte t = wts_record_pack(s, len, p.B, p.learned); if (t.size() < o.size()) o.swap(t);
+        }
+        if (p.B2) {
+            Byte t = wts_record_pack(s, len, p.B2, nullptr); if (t.size() < o.size()) o.swap(t);
+            if (p.learned2 && p.learned2->any() && layouts) {
+                Byte u = wts_record_pack(s, len, p.B2, p.learned2); if (u.size() < o.size()) o.swap(u);
+            }
         }
     } else if (p.kind == WTS_ZSTD) {
-        o.resize(ZSTD_compressBound(p.len));
-        const size_t z = ZSTD_compress(o.data(), o.size(), s, p.len, 19);
+        o.resize(ZSTD_compressBound(len));
+        const size_t z = ZSTD_compress(o.data(), o.size(), s, len, 19);
         if (ZSTD_isError(z)) throw Error("wts: zstd failed");
         o.resize(z);
     }
-    if (p.kind == WTS_RAW || o.size() >= p.len) { kind = WTS_RAW; o.assign(s, s + p.len); }
+    if (p.kind == WTS_RAW || o.size() >= len) { kind = WTS_RAW; o.assign(s, s + len); }
     return o;
+}
+
+// --- repeats -----------------------------------------------------------------------
+// A model of probabilities has no way to say "the same as before", and some
+// weights are exactly that.  MEASURED: 4.1 % of the 32-weight blocks of
+// whisper large-v3-turbo Q5_0 are byte-for-byte copies of an earlier block
+// of the same tensor, and 0.5 % of the first 1.5 GB of Qwen3-8B Q5_K_M is
+// embedding rows that are copies of another row; on the whisper file the
+// coder without this lost to plain zstd underneath a byte split, 523.2 MB
+// against 516.6.  So a part is first looked through for units - a row of a
+// float tensor, a record of a quantised one - that have occurred before in
+// it.  Where they amount to half a percent they are taken out and listed,
+// and the model codes what is left:
+//
+//   u32 unit   u32 repeats
+//   per repeat, as varints: units since the last repeat, units back to its source
+//   u8 kind of the inner part, and the inner part
+//
+// A source is always an earlier unit of the same part, so the decoder fills
+// the part front to back with nothing to look up.
+constexpr size_t WTS_UNIT_MIN = 16;        // shorter units cost more to list than to code
+
+inline void put_varint(Byte &o, u64 v) { while (v >= 128) { o.push_back((u8)(v | 128)); v >>= 7; } o.push_back((u8)v); }
+
+Byte wts_part_pack(const u8 *d, const WPart &p, u8 &kind) {
+    const u8 *s = d + p.off;
+    Byte o = wts_model_pack(s, p.len, p, kind);
+    const size_t unit = p.kind == WTS_RECORD ? (p.B2 ? p.B2 : p.B) : p.kind == WTS_FLOAT && p.cols ? p.cols * (size_t)p.w : 0;
+    if (unit < WTS_UNIT_MIN || p.len < 4 * unit || getenv("HZ_NO_REPEATS")) return o;
+    const size_t units = p.len / unit;
+    // First occurrence by hash, confirmed by the bytes.  The table is open
+    // addressing over a power of two at least twice the units.
+    size_t cap = 16; while (cap < units * 2) cap <<= 1;
+    std::vector<u32> slot(cap, 0xFFFFFFFFu);
+    Byte kept; kept.reserve(p.len); Byte list; size_t repeats = 0, since = 0;
+    for (size_t i = 0; i < units; i++) {
+        const u8 *u = s + i * unit;
+        u64 h = 1469598103934665603ull; for (size_t k = 0; k < unit; k++) { h ^= u[k]; h *= 1099511628211ull; }
+        size_t at = (size_t)(h ^ (h >> 29)) & (cap - 1); bool found = false;
+        for (; slot[at] != 0xFFFFFFFFu; at = (at + 1) & (cap - 1))
+            if (!memcmp(s + (size_t)slot[at] * unit, u, unit)) { found = true; break; }
+        if (found) { put_varint(list, since); put_varint(list, i - slot[at]); repeats++; since = 0; }
+        else { slot[at] = (u32)i; kept.insert(kept.end(), u, u + unit); since++; }
+    }
+    if (repeats * unit < p.len / 200) return o;
+    kept.insert(kept.end(), s + units * unit, s + p.len);
+    Byte w; put32(w, (u32)unit); put32(w, (u32)repeats);
+    w.insert(w.end(), list.begin(), list.end());
+    // What is left is no longer whole records of eight once blocks are out
+    // of it: the inner model is the block's.
+    WPart q = p;
+    if (p.B2) { q.B = p.B2; q.learned = p.learned2; q.B2 = 0; q.learned2 = nullptr; }
+    u8 inner; const Byte body = wts_model_pack(kept.data(), kept.size(), q, inner);
+    w.push_back(inner); w.insert(w.end(), body.begin(), body.end());
+    if (w.size() < o.size()) { o.swap(w); kind = WTS_REPEAT; }
+    return o;
+}
+
+void wts_part_unpack(u8 kind, const u8 *d, size_t n, u8 *out, size_t raw);
+
+void wts_repeat_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
+    auto bad = [] { throw Error("wts: broken repeat part"); };
+    Rd r{ d, d + n }; const size_t unit = r.d(), repeats = r.d();
+    if (unit < WTS_UNIT_MIN || repeats > raw / unit) bad();
+    const size_t units = raw / unit;
+    auto varint = [&] { u64 v = 0; for (int sh = 0;; sh += 7) { const u8 b = r.b(); if (sh > 56) bad(); v |= (u64)(b & 127) << sh; if (!(b & 128)) return v; } };
+    // which unit, and how far back: checked as they are read
+    std::vector<u32> where(repeats), back(repeats); u64 at = 0;
+    for (size_t k = 0; k < repeats; k++) {
+        const u64 skip = varint(), dist = varint();
+        at += skip; if (at >= units || !dist || dist > at) bad();
+        where[k] = (u32)at; back[k] = (u32)dist; at++;
+    }
+    const u8 inner = r.b();
+    if (inner == WTS_REPEAT) bad();
+    const size_t left = raw - repeats * unit;
+    Byte kept(left);
+    wts_part_unpack(inner, r.p, (size_t)(r.e - r.p), kept.data(), left);
+    const u8 *kp = kept.data(); size_t k = 0;
+    for (size_t i = 0; i < units; i++) {
+        u8 *u = out + i * unit;
+        if (k < repeats && where[k] == i) { memcpy(u, u - (size_t)back[k] * unit, unit); k++; }
+        else { memcpy(u, kp, unit); kp += unit; }
+    }
+    memcpy(out + units * unit, kp, raw - units * unit);
 }
 
 void wts_part_unpack(u8 kind, const u8 *d, size_t n, u8 *out, size_t raw) {
@@ -1217,6 +1381,7 @@ void wts_part_unpack(u8 kind, const u8 *d, size_t n, u8 *out, size_t raw) {
     else if (kind == WTS_ZSTD) { const size_t z = ZSTD_decompress(out, raw, d, n); if (ZSTD_isError(z) || z != raw) throw Error("wts: broken zstd part"); }
     else if (kind == WTS_FLOAT)  wts_float_unpack(d, n, out, raw);
     else if (kind == WTS_RECORD) wts_record_unpack(d, n, out, raw);
+    else if (kind == WTS_REPEAT) wts_repeat_unpack(d, n, out, raw);
     else throw Error("wts: unknown part kind");
 }
 
@@ -1248,14 +1413,19 @@ typedef std::map<std::pair<u32, size_t>, WtsLayout> WtsLearned;
 
 void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearned &out) {
     if (getenv("HZ_NO_LEARN")) return;
-    std::map<std::pair<u32, size_t>, u64> records;
-    for (const WPart &p : parts) if (p.kind == WTS_RECORD && p.B >= 2 && p.B <= WTS_LEARN_B) records[{ p.type, p.B }] += p.len / p.B;
-    for (const auto &kv : records) {
-        const size_t B = kv.first.second; const u64 R = kv.second;
+    // every (type, record size) some part will try, with the bytes it has to learn from
+    std::map<std::pair<u32, size_t>, u64> bytes;
+    for (const WPart &p : parts) if (p.kind == WTS_RECORD)
+        for (size_t B : { p.B, p.B2 }) if (B >= 2 && B <= WTS_LEARN_B) bytes[{ p.type, B }] += p.len;
+    for (const auto &kv : bytes) {
+        const u32 type = kv.first.first; const size_t B = kv.first.second;
+        auto mine = [&](const WPart &p) { return p.kind == WTS_RECORD && p.type == type && (p.B == B || p.B2 == B); };
+        u64 R = 0, most = 0;
+        for (const WPart &p : parts) if (mine(p)) { R += p.len / B; most = std::max(most, p.len / B); }
         const size_t N = (size_t)std::min<u64>(R, WTS_SAMPLE);
         if (N < 1024) continue;
         Byte col(N * B); size_t got = 0; u64 seen = 0;
-        for (const WPart &p : parts) if (p.kind == WTS_RECORD && p.type == kv.first.first && p.B == B) {
+        for (const WPart &p : parts) if (mine(p)) {
             const u64 here = p.len / B;
             // record number r of the kind is taken when it is the first to reach got * R / N
             for (; got < N; got++) {
@@ -1267,11 +1437,12 @@ void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearn
         }
         // The layout is sized for the largest part of the kind; a smaller
         // one strikes what it cannot afford, see wts_record_pack.
-        u64 most = 0;
-        for (const WPart &p : parts) if (p.kind == WTS_RECORD && p.type == kv.first.first && p.B == B) most = std::max(most, p.len / B);
         out[kv.first] = wts_learn(col.data(), got, B, (double)most / (double)got, threads);
     }
-    for (WPart &p : parts) if (p.kind == WTS_RECORD) { auto it = out.find({ p.type, p.B }); if (it != out.end()) p.learned = &it->second; }
+    for (WPart &p : parts) if (p.kind == WTS_RECORD) {
+        auto it = out.find({ p.type, p.B }); if (it != out.end()) p.learned = &it->second;
+        if (p.B2) { it = out.find({ p.type, p.B2 }); if (it != out.end()) p.learned2 = &it->second; }
+    }
 }
 
 }  // namespace

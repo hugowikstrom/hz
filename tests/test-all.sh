@@ -353,6 +353,35 @@ if "$hz" pack "$bits/modstbad" "$bits/stbad.hz" --mode modell -q \
    && "$hz" unpack "$bits/stbad2.hz" "$bits/stbad2.ut" -q && diff -r "$bits/modstbad" "$bits/stbad2.ut/modstbad" > /dev/null
 then pass "weights: five safetensors files with lying headers, all packed and restored"
 else fail "weights: a safetensors file with a bad header was not restored"; fi
+# whisper.cpp's ggml: no tensor table, a header in front of each tensor.  One
+# Q5_0 block in ten of the test file is a copy of an earlier one; the coder
+# has to find the tensors, say "the same as before" for the copies, and
+# return the file.  Cut in the middle of a tensor it is still a ggml file;
+# with one tensor's type made unknown it is not, and comes back anyway.
+mkdir -p "$bits/modgm" "$bits/modgmbad"
+python3 "$root/tests/make-gguf.py" "$bits/modgm/w.bin"
+"$hz" pack "$bits/modgm" "$bits/gm.hz" --mode modell -q
+HZ_NO_REPEATS=1 "$hz" pack "$bits/modgm" "$bits/gm-nr.hz" --mode modell -q
+mw=$(stat -c%s "$bits/gm.hz"); mn=$(stat -c%s "$bits/gm-nr.hz")
+if "$hz" list "$bits/gm.hz" | grep -q ' weights ' \
+   && "$hz" unpack "$bits/gm.hz" "$bits/gm.ut" -q && cmp -s "$bits/modgm/w.bin" "$bits/gm.ut/modgm/w.bin" \
+   && "$hz" unpack "$bits/gm-nr.hz" "$bits/gmn.ut" -q && cmp -s "$bits/modgm/w.bin" "$bits/gmn.ut/modgm/w.bin"
+then pass "weights: a whisper ggml file goes to the weight coder and comes back, with repeats listed and without"
+else fail "weights: the ggml file was not taken or did not come back"; fi
+if [ "$mw" -lt $((mn * 97 / 100)) ]
+then pass "weights: blocks that repeat are said to, at least 3 % smaller ($mw < $mn)"
+else fail "weights: listing the repeats did not pay ($mw vs $mn)"; fi
+head -c 200001 "$bits/modgm/w.bin" > "$bits/modgmbad/cut.bin"
+python3 - "$bits/modgm/w.bin" "$bits/modgmbad/type.bin" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); k = d.find(b'encoder.blocks.0.mlp.0.weight')
+d[k - 12] = 77                                                              # that tensor's type: one nobody has
+open(sys.argv[2], 'wb').write(d)
+PY
+if "$hz" pack "$bits/modgmbad" "$bits/gmbad.hz" --mode modell -q \
+   && "$hz" unpack "$bits/gmbad.hz" "$bits/gmbad.ut" -q && diff -r "$bits/modgmbad" "$bits/gmbad.ut/modgmbad" > /dev/null
+then pass "weights: a ggml file cut short and one with an unknown tensor type, both restored"
+else fail "weights: an irregular ggml file did not come back"; fi
 # The same file as a block of its own, packed from a map and written out a
 # window of parts at a time: what a model larger than memory goes through.
 # HZ_ALONE_FROM brings the 256 MiB threshold down to a file a test can make.

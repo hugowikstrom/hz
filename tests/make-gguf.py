@@ -5,6 +5,7 @@ coder has a model for, with the statistics those models are built on.
 
     python3 tests/make-gguf.py OUT.gguf [seed]
     python3 tests/make-gguf.py OUT.safetensors [seed]
+    python3 tests/make-gguf.py OUT.bin [seed]            whisper.cpp's ggml, with repeated blocks
 
 Nothing here is a real model.  The floats are Gaussian with a scale per row
 and per column (what the scale classes look for); the quantised tensors are
@@ -58,8 +59,36 @@ def q6k(rng, records):
         out += ql + qh + bytes(rng.randrange(256) for _ in range(16)) + bytes(rng.getrandbits(8) for _ in range(2))
     return bytes(out)
 
+def q50(rng, blocks):
+    """Q5_0 blocks, 22 bytes for 32 weights: scale, the 32 high bits, the low
+    nibbles.  One block in ten is a copy of an earlier one, as whisper's are."""
+    out = []
+    for _ in range(blocks):
+        if out and rng.random() < 0.1: out.append(out[rng.randrange(len(out))]); continue
+        q = [quant(rng, 5) for _ in range(32)]
+        qh = sum((x >> 4) << j for j, x in enumerate(q))
+        qs = bytes((q[j] & 15) | (q[j + 16] & 15) << 4 for j in range(16))
+        out.append(struct.pack('<eI', rng.uniform(0.001, 0.02), qh) + qs)
+    return b''.join(out)
+
+def ggml(rng, path):
+    """whisper.cpp's framing: magic, hyperparameters, mel filters, vocabulary,
+    then tensors with their headers in front of them and nothing between."""
+    tensors = [('encoder.conv1.weight', [3, 80, 64], 1, floats(rng, 64, 240, 'e')),
+               ('decoder.token_embedding.weight', [256, 700], 1, floats(rng, 700, 256, 'e')),
+               ('encoder.blocks.0.mlp.0.weight', [320, 1280], 6, q50(rng, 12800)),
+               ('encoder.blocks.0.mlp.0.bias', [64], 0, floats(rng, 1, 64, 'f'))]
+    out = b'lmgg' + struct.pack('<11i', 300, 1500, 384, 6, 4, 448, 384, 6, 4, 80, 2008)
+    out += struct.pack('<ii', 80, 201) + floats(rng, 80, 201, 'f')
+    out += struct.pack('<i', 300) + b''.join(struct.pack('<I', len(w)) + w for w in (b'tok%d' % i for i in range(300)))
+    for name, dims, typ, raw in tensors:
+        n = name.encode()
+        out += struct.pack('<3i', len(dims), len(n), typ) + struct.pack('<%di' % len(dims), *dims) + n + raw
+    open(path, 'wb').write(out)
+
 def main():
     rng = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 20261219)
+    if sys.argv[1].endswith('.bin'): return ggml(rng, sys.argv[1])
     tensors = [                                   # name, dims (GGUF order: columns first), type, bytes
         ('embd.weight',  [256, 900], 1,  floats(rng, 900, 256, 'e')),
         ('pos.weight',   [64, 300],  0,  floats(rng, 300, 64, 'f')),
