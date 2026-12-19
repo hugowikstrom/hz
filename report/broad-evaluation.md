@@ -39,12 +39,12 @@ In summary:
 
 | observation | measured | reference |
 |:--|--:|:--|
-| log files, ratio | **23.8×** (10.03 of 238.3 MiB) | xz −9e: 20.1× |
-| log files, vs. best classical | **−15.3 %** | vs. xz −9e |
+| log files, ratio | **69.8×** (14.89 of 1,039.6 MiB) | xz −9e: 25.5× |
+| log files, vs. best classical | **−63.5 %** | vs. xz −9e |
 | Silesia, hzcm (single thread) | **1.677 bits/byte** | xz −9e: 1.829 |
 | enwik8, hzcm (single thread) | **1.713 bits/byte** | xz −9e: 1.986 |
 | video, all compressors | within 1 % of raw size | expected: already coded |
-| archives-of-archives, hz vs. zstd −22 | **−0.1 %** after remedy (+20.0 % before) | diagnosed and fixed, section 4.2 |
+| archives-of-archives, hz vs. zstd −22 | **−0.4 %** after remedy (+20.0 % before) | diagnosed and fixed, section 4.2 |
 | restoration, 7 corpora | bit-exact, all entries | section 5 |
 | damage tests, 5 damage classes | all rejected | section 5.2 |
 
@@ -1234,6 +1234,13 @@ trick at a time via the flags `--utan-sortering`, `--utan-klassning`,
 `--utan-dedup` and `--utan-omvandling`. The `kod` corpus is 55 MiB and fits
 entirely inside the dictionary on every row, so window size is not a free
 variable: what differs between rows is the ordering and nothing else.
+
+This ablation was run against the 55 MiB `kod` corpus of November, not the
+66 MiB one measured elsewhere in this report, and it has not been repeated.
+That is deliberate rather than overlooked: the experiment holds the
+compressor constant to isolate the ordering, so it says nothing about the
+context mixers and nothing the ladder could change. Its figures should be
+read against each other, not against section 3.
 
 <!-- ABLATION -->
 
