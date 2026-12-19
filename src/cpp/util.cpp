@@ -68,36 +68,56 @@ const u8 SIGMA[12][16] = {
 
 inline u64 rotr(u64 x, int n) { return (x >> n) | (x << (64 - n)); }
 
-void G(u64 *v, int a, int b, int c, int d, u64 x, u64 y) {
-    v[a] = v[a] + v[b] + x; v[d] = rotr(v[d] ^ v[a], 32);
-    v[c] = v[c] + v[d];     v[b] = rotr(v[b] ^ v[c], 24);
-    v[a] = v[a] + v[b] + y; v[d] = rotr(v[d] ^ v[a], 16);
-    v[c] = v[c] + v[d];     v[b] = rotr(v[b] ^ v[c], 63);
-}
+// The compression function with the sixteen state words in locals, so the
+// compiler keeps them in registers, and the message read a word at a time.
+//
+// The first version indexed a v[16] array through a function taking the
+// indices as arguments and assembled every message word from eight separate
+// bytes.  It was correct and it ran at about 200 MiB/s, which nobody saw
+// while the codecs were slower than that.  Mode `modell` decodes at over a
+// gigabyte per second, and then MEASURED on a 256 MiB file the unpack spent
+// 0.24 s decoding and 1.54 s in the write-and-verify phase - the checksum
+// had become most of the unpack.  The digest is unchanged, bit for bit: it
+// is a format constant of every archive, and tests/test-all.sh holds it
+// against hashlib.
+#define B2B_G(a, b, c, d, x, y) do {                      \
+        a = a + b + (x); d = rotr(d ^ a, 32);             \
+        c = c + d;       b = rotr(b ^ c, 24);             \
+        a = a + b + (y); d = rotr(d ^ a, 16);             \
+        c = c + d;       b = rotr(b ^ c, 63);             \
+    } while (0)
 
-void b2b_round(u64 h[8], const u8 blk[128], u64 t, bool last) {
-    u64 v[16], m[16];
-    for (int i = 0; i < 8; i++) v[i] = h[i];
-    for (int i = 0; i < 8; i++) v[8+i] = IV[i];
-    v[12] ^= t; v[14] ^= last ? ~0ULL : 0ULL;
+void b2b_round(u64 h[8], const u8 *blk, u64 t, bool last) {
+    u64 m[16];
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(m, blk, 128);
+#else
     for (int i = 0; i < 16; i++) {
         u64 x = 0;
         for (int b = 7; b >= 0; b--) x = (x << 8) | blk[i*8 + b];
         m[i] = x;
     }
+#endif
+    u64 v0 = h[0], v1 = h[1], v2 = h[2], v3 = h[3],
+        v4 = h[4], v5 = h[5], v6 = h[6], v7 = h[7],
+        v8 = IV[0], v9 = IV[1], v10 = IV[2], v11 = IV[3],
+        v12 = IV[4] ^ t, v13 = IV[5],
+        v14 = IV[6] ^ (last ? ~0ULL : 0ULL), v15 = IV[7];
     for (int r = 0; r < 12; r++) {
         const u8 *s = SIGMA[r];
-        G(v, 0, 4,  8, 12, m[s[0]],  m[s[1]]);
-        G(v, 1, 5,  9, 13, m[s[2]],  m[s[3]]);
-        G(v, 2, 6, 10, 14, m[s[4]],  m[s[5]]);
-        G(v, 3, 7, 11, 15, m[s[6]],  m[s[7]]);
-        G(v, 0, 5, 10, 15, m[s[8]],  m[s[9]]);
-        G(v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
-        G(v, 2, 7,  8, 13, m[s[12]], m[s[13]]);
-        G(v, 3, 4,  9, 14, m[s[14]], m[s[15]]);
+        B2B_G(v0, v4, v8,  v12, m[s[0]],  m[s[1]]);
+        B2B_G(v1, v5, v9,  v13, m[s[2]],  m[s[3]]);
+        B2B_G(v2, v6, v10, v14, m[s[4]],  m[s[5]]);
+        B2B_G(v3, v7, v11, v15, m[s[6]],  m[s[7]]);
+        B2B_G(v0, v5, v10, v15, m[s[8]],  m[s[9]]);
+        B2B_G(v1, v6, v11, v12, m[s[10]], m[s[11]]);
+        B2B_G(v2, v7, v8,  v13, m[s[12]], m[s[13]]);
+        B2B_G(v3, v4, v9,  v14, m[s[14]], m[s[15]]);
     }
-    for (int i = 0; i < 8; i++) h[i] ^= v[i] ^ v[8+i];
+    h[0] ^= v0 ^ v8;  h[1] ^= v1 ^ v9;  h[2] ^= v2 ^ v10; h[3] ^= v3 ^ v11;
+    h[4] ^= v4 ^ v12; h[5] ^= v5 ^ v13; h[6] ^= v6 ^ v14; h[7] ^= v7 ^ v15;
 }
+#undef B2B_G
 }  // namespace
 
 void blake2b128(const u8 *data, size_t n, u8 out[16]) {
@@ -107,9 +127,9 @@ void blake2b128(const u8 *data, size_t n, u8 out[16]) {
     u8 blk[128];
     size_t left = n, t = 0;
     const u8 *p = data;
-    while (left > 128) {
-        memcpy(blk, p, 128); t += 128;
-        b2b_round(h, blk, t, false);
+    while (left > 128) {                    // straight from the input: no copy
+        t += 128;
+        b2b_round(h, p, t, false);
         p += 128; left -= 128;
     }
     memset(blk, 0, 128);
