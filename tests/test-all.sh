@@ -321,6 +321,38 @@ if "$hz" pack "$bits/modmix" "$bits/mix.hz" --mode modell -q \
    && "$hz" unpack "$bits/mix.hz" "$bits/mix.ut" -q && diff -r "$bits/modmix" "$bits/mix.ut/modmix" > /dev/null
 then pass "weights: a GGUF among other files in mode modell, all restored"
 else fail "weights: the mixed tree did not come back"; fi
+# safetensors: the other framing of the same floats.  It has to reach the
+# weight coder, beat the tensor container, and come back; and a header that
+# lies - JSON cut short, tensors that overlap, brackets nested past reason -
+# has to be packed as an ordinary file and still come back.
+mkdir -p "$bits/modst" "$bits/modstbad"
+python3 "$root/tests/make-gguf.py" "$bits/modst/m.safetensors"
+"$hz" pack "$bits/modst" "$bits/st.hz" --mode modell -q
+"$hz" pack "$bits/modst" "$bits/st-tsr.hz" --codec tensor -q
+sw=$(stat -c%s "$bits/st.hz"); st=$(stat -c%s "$bits/st-tsr.hz")
+if "$hz" list "$bits/st.hz" | grep -q ' weights ' && [ "$sw" -lt $((st * 99 / 100)) ] \
+   && "$hz" unpack "$bits/st.hz" "$bits/st.ut" -q && cmp -s "$bits/modst/m.safetensors" "$bits/st.ut/modst/m.safetensors"
+then pass "weights: a safetensors file goes to the weight coder, under the tensor container, and comes back ($sw < $st)"
+else fail "weights: the safetensors file was not taken, did not pay or did not come back ($sw vs $st)"; fi
+python3 - "$bits/modst/m.safetensors" "$bits/modstbad" <<'PY'
+import json, struct, sys
+d = open(sys.argv[1], 'rb').read(); n = struct.unpack('<Q', d[:8])[0]; head = json.loads(d[8:8 + n]); body = d[8 + n:]
+def write(name, text): open(sys.argv[2] + '/' + name, 'wb').write(struct.pack('<Q', len(text)) + text + body)
+write('cut.safetensors', d[8:8 + n - 40])                                  # JSON that stops in the middle
+over = json.loads(json.dumps(head)); k = [x for x in over if x != '__metadata__']
+over[k[1]]['data_offsets'] = over[k[0]]['data_offsets']                    # two tensors on the same bytes
+write('overlap.safetensors', json.dumps(over).encode())
+write('deep.safetensors', b'{"a":' + b'[' * 5000 + b']' * 5000 + b'}')     # brackets five thousand deep
+far = json.loads(json.dumps(head)); far[k[0]]['data_offsets'] = [0, 1 << 60]
+write('far.safetensors', json.dumps(far).encode())                         # a tensor that ends beyond the file
+open(sys.argv[2] + '/long.safetensors', 'wb').write(struct.pack('<Q', 1 << 50) + b'{' + body[:1000])
+PY
+if "$hz" pack "$bits/modstbad" "$bits/stbad.hz" --mode modell -q \
+   && "$hz" unpack "$bits/stbad.hz" "$bits/stbad.ut" -q && diff -r "$bits/modstbad" "$bits/stbad.ut/modstbad" > /dev/null \
+   && "$hz" pack "$bits/modstbad" "$bits/stbad2.hz" --codec weights -q \
+   && "$hz" unpack "$bits/stbad2.hz" "$bits/stbad2.ut" -q && diff -r "$bits/modstbad" "$bits/stbad2.ut/modstbad" > /dev/null
+then pass "weights: five safetensors files with lying headers, all packed and restored"
+else fail "weights: a safetensors file with a bad header was not restored"; fi
 # The same file as a block of its own, packed from a map and written out a
 # window of parts at a time: what a model larger than memory goes through.
 # HZ_ALONE_FROM brings the 256 MiB threshold down to a file a test can make.

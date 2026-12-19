@@ -4,6 +4,7 @@
 coder has a model for, with the statistics those models are built on.
 
     python3 tests/make-gguf.py OUT.gguf [seed]
+    python3 tests/make-gguf.py OUT.safetensors [seed]
 
 Nothing here is a real model.  The floats are Gaussian with a scale per row
 and per column (what the scale classes look for); the quantised tensors are
@@ -67,6 +68,21 @@ def main():
         ('blk.q6.weight', [256, 10000], 14, q6k(rng, 10000)),
         ('ids',          [1000],     26, struct.pack('<1000i', *[rng.randrange(50000) for _ in range(1000)])),
     ]
+    if sys.argv[1].endswith('.safetensors'):
+        # The same floats and ids in the other framing: eight bytes of
+        # length, a JSON header padded with spaces, the bytes.  Quantised
+        # records have no dtype there and are left out.
+        import json
+        names = {0: 'F32', 1: 'F16', 26: 'I32'}
+        head, data = {'__metadata__': {'format': 'pt', 'note': 'made by tests/make-gguf.py'}}, b''
+        for name, dims, typ, raw in tensors:
+            if typ not in names: continue
+            head[name] = {'dtype': names[typ], 'shape': dims[::-1], 'data_offsets': [len(data), len(data) + len(raw)]}
+            data += raw
+        text = json.dumps(head, separators=(',', ':')).encode()
+        text += b' ' * ((-len(text)) % 8)
+        open(sys.argv[1], 'wb').write(struct.pack('<Q', len(text)) + text + data)
+        return
     align = 32
     pad = lambda n: (-n) % align
     infos, data, off = b'', b'', 0

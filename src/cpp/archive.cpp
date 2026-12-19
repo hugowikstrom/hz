@@ -20,6 +20,8 @@
 // "blandat" (mixed, from --no-classing). Codec names likewise. The probe
 // sentinels ("probe", "probe-cm", "probe-gpu", "opak-eskalera") never reach
 // disk and are free to change.
+#include <memory>
+#include <map>
 #include "archive.hpp"
 #include <set>
 #include "codec.hpp"
@@ -444,6 +446,46 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // --- 1. hash and classify -------------------------------------------------
     std::vector<std::string> classes(file_index.size());
     std::vector<std::array<u8,16>> hashes(file_index.size());
+    // The checksum of a file that will be a block of its own, and whose size
+    // no other file shares, is not needed yet: it cannot be anyone's
+    // duplicate.  It is computed beside the packing instead of before it -
+    // BLAKE2b is one thread however many there are, and MEASURED on the
+    // 5.85 GB of Qwen3-8B it was 11 s of a 41 s pack during which the other
+    // cores had nothing to do.
+    std::map<u64, int> of_size;
+    for (size_t k = 0; k < file_index.size(); k++) of_size[entries[file_index[k]].size]++;
+    std::vector<char> late(file_index.size(), 0);
+    for (size_t k = 0; k < file_index.size(); k++) {
+        const Entry &p = entries[file_index[k]];
+        late[k] = o.mode == "modell" && p.size >= alone_from() && of_size[p.size] == 1;
+    }
+    struct LateSums {
+        std::vector<std::thread> pool; std::atomic<bool> stop{false};
+        std::mutex m; std::string err;
+        void join() { for (auto &t : pool) if (t.joinable()) t.join(); }
+        ~LateSums() { stop = true; join(); }
+    } late_sums;
+    {
+        std::vector<size_t> todo;
+        for (size_t k = 0; k < file_index.size(); k++) if (late[k]) todo.push_back(k);
+        auto next = std::make_shared<std::atomic<size_t>>(0);
+        for (size_t t = 0; t < std::min<size_t>(todo.size(), 4); t++)
+            late_sums.pool.emplace_back([&, todo, next] {
+                for (;;) {
+                    const size_t i = next->fetch_add(1); if (i >= todo.size() || late_sums.stop) return;
+                    try {
+                        Mapped m(root + "/" + entries[file_index[todo[i]]].path);
+                        Blake2b sum;
+                        for (size_t at = 0; at < m.n && !late_sums.stop; at += (size_t)64 << 20)
+                            sum.update(m.p + at, std::min<size_t>((size_t)64 << 20, m.n - at));
+                        sum.final(hashes[todo[i]].data());
+                    } catch (const std::exception &e) {
+                        std::lock_guard<std::mutex> l(late_sums.m);
+                        if (late_sums.err.empty()) late_sums.err = e.what();
+                    }
+                }
+            });
+    }
     parallel_for(file_index.size(), jobs, [&](size_t k) {
         const Entry &p = entries[file_index[k]];
         // A large file is mapped, not read: what a map holds is page cache
@@ -451,7 +493,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // the memory it is packed in.
         if (p.size >= MAP_FROM) {
             Mapped m(root + "/" + p.path);
-            blake2b128(m.p, m.n, hashes[k].data());
+            if (!late[k]) blake2b128(m.p, m.n, hashes[k].data());
             classes[k] = classify(p.path, m.p, m.n);
             return;
         }
@@ -465,7 +507,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     std::map<std::string, u32> seen;
     for (size_t k = 0; k < file_index.size(); k++) {
         Entry &p = entries[file_index[k]];
-        std::string key = hex(hashes[k].data(), 16);
+        std::string key = late[k] ? "late:" + p.path : hex(hashes[k].data(), 16);
         if (!o.dedup) key += ":" + p.path;
         auto it = seen.find(key);
         if (it == seen.end()) {
@@ -936,6 +978,13 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", localtime(&now));
     reg.created = buf;
     for (Building &b : blocks) reg.blocks.push_back(b.b);
+    // The late checksums are in by now, or are waited for.
+    late_sums.join();
+    if (!late_sums.err.empty()) throw Error(late_sums.err);
+    for (size_t k = 0; k < file_index.size(); k++) if (late[k]) {
+        const Entry &p = entries[file_index[k]];
+        if (p.obj >= 0) memcpy(objects[(size_t)p.obj].hash, hashes[k].data(), 16);
+    }
     reg.objects = objects;
     reg.entries = entries;
     Byte raw = write_register(reg);

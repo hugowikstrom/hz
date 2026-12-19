@@ -60,6 +60,7 @@
 // WTS_R, WTS_BAR and everything the layout learner is tuned by are packer
 // policy - the stream says what was chosen.
 #include "codec.hpp"
+#include "json.hpp"
 #include <zstd.h>
 #include <algorithm>
 #include <atomic>
@@ -1071,6 +1072,68 @@ bool gguf_tensors(const u8 *d, size_t n, u64 &data_start, std::vector<GTensor> &
     return true;
 }
 
+// --- reading safetensors -------------------------------------------------------------
+// Eight bytes of length, a JSON object, then the tensors' bytes:
+//
+//   {"name": {"dtype": "F16", "shape": [rows, cols], "data_offsets": [from, to]}, ...}
+//
+// The tensors come out in the terms the GGUF reader uses - the type ids, and
+// the dimensions with the fastest first - so the plan below does not know
+// which kind of file it is cutting.  The header is somebody else's JSON and
+// is trusted exactly as far: its depth is checked before the parser sees it,
+// its offsets must be in order and must not overlap, and a file that fails
+// any of it is simply not a tensor file to this coder.
+bool st_tensors(const u8 *d, size_t n, u64 &data_start, std::vector<GTensor> &ts) {
+    if (n < 10) return false;
+    u64 hl; memcpy(&hl, d, 8);
+    if (hl < 2 || hl > ((u64)64 << 20) || hl > n - 8 || d[8] != '{') return false;
+    { int depth = 0; bool in = false;
+      for (u64 i = 0; i < hl; i++) {
+          const u8 c = d[8 + i];
+          if (in) { if (c == '\\') i++; else if (c == '"') in = false; continue; }
+          if (c == '"') in = true;
+          else if (c == '{' || c == '[') { if (++depth > 6) return false; }
+          else if (c == '}' || c == ']') depth--;
+      } }
+    Jptr j;
+    try { j = parse_json(std::string((const char *)d + 8, (size_t)hl)); } catch (const std::exception &) { return false; }
+    if (!j || j->k != Jvalue::K::Obj) return false;
+    data_start = 8 + hl;
+    static const struct { const char *name; u32 type; } kinds[] = {
+        { "F32", 0 }, { "F16", 1 }, { "BF16", 30 }, { "F64", 28 }, { "I8", 24 }, { "U8", 24 }, { "BOOL", 24 },
+        { "I16", 25 }, { "U16", 25 }, { "I32", 26 }, { "U32", 26 }, { "I64", 27 }, { "U64", 27 } };
+    for (const auto &kv : j->obj) {
+        if (kv.first == "__metadata__") continue;
+        const Jptr &v = kv.second;
+        if (!v || v->k != Jvalue::K::Obj || !v->has("dtype") || !v->has("shape") || !v->has("data_offsets")) return false;
+        const Jptr &ty = v->at("dtype"), &sh = v->at("shape"), &of = v->at("data_offsets");
+        if (ty->k != Jvalue::K::Str || sh->k != Jvalue::K::List || of->k != Jvalue::K::List || of->list.size() != 2) return false;
+        GTensor t; t.type = 99;                          // unknown: left to zstd
+        for (const auto &k : kinds) if (ty->s == k.name) t.type = k.type;
+        if (sh->list.size() > 8) return false;
+        for (size_t i = sh->list.size(); i-- > 0;) {
+            const i64 x = sh->list[i] ? sh->list[i]->as_num() : -1; if (x < 0) return false;
+            t.dims.push_back((u64)x);
+        }
+        const i64 from = of->list[0] ? of->list[0]->as_num() : -1, to = of->list[1] ? of->list[1]->as_num() : -1;
+        if (from < 0 || to < from) return false;
+        t.off = (u64)from; t.bytes = (u64)(to - from);
+        if (t.bytes) ts.push_back(t);
+    }
+    std::sort(ts.begin(), ts.end(), [](const GTensor &a, const GTensor &b) { return a.off < b.off; });
+    for (size_t k = 1; k < ts.size(); k++) if (ts[k].off < ts[k - 1].off + ts[k - 1].bytes) return false;
+    while (!ts.empty() && ts.back().off >= n - data_start) ts.pop_back();
+    if (!ts.empty()) ts.back().bytes = std::min<u64>(ts.back().bytes, n - data_start - ts.back().off);
+    return true;
+}
+
+// Either kind of file, by what it starts with.
+bool wts_tensors(const u8 *d, size_t n, u64 &data_start, std::vector<GTensor> &ts) {
+    if (gguf_tensors(d, n, data_start, ts)) return true;
+    ts.clear();
+    return st_tensors(d, n, data_start, ts);
+}
+
 struct WPart { u8 kind; u64 off, len; int w; u32 type; size_t cols, B; const WtsLayout *learned = nullptr; };
 
 // Cut a block into parts.  A GGUF file: the header, then every tensor in
@@ -1084,7 +1147,7 @@ void wts_plan(const u8 *d, size_t n, std::vector<WPart> &parts) {
         for (; at < upto; at += std::min<u64>(WTS_PART, upto - at))
             parts.push_back({ WTS_ZSTD, at, std::min<u64>(WTS_PART, upto - at), 0, 0, 0, 0, nullptr });
     };
-    if (!gguf_tensors(d, n, data_start, ts)) { fill(n); return; }
+    if (!wts_tensors(d, n, data_start, ts)) { fill(n); return; }
     fill(data_start);
     for (const GTensor &t : ts) {
         const u64 start = data_start + t.off;
@@ -1215,7 +1278,7 @@ void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearn
 
 bool wts_wants(const u8 *d, size_t n) {
     u64 data_start = 0; std::vector<GTensor> ts;
-    return gguf_tensors(d, n, data_start, ts) && !ts.empty();
+    return wts_tensors(d, n, data_start, ts) && !ts.empty();
 }
 
 //   "WTSP1"  version  0  0   u64 raw length   u32 part count
