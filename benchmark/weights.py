@@ -9,7 +9,8 @@ FILE is a GGUF, safetensors or whisper ggml file.  One given as PATH:N is
 measured on its first N MiB (the coder accepts a file cut short), which is
 how a model was measured before the coder could stream one larger than
 memory; the rows are kept for comparison.
-Writes results/weights.json.  Every hz row is unpacked and compared bit for
+Writes results/weights.json, keeping the files it already holds and was
+not asked to measure again.  Every hz row is unpacked and compared bit for
 bit; `avkodsek` is the decoder alone (HZ_TIMING), `uppacksek` the whole
 unpack with write and checksum - which zstd and xz, decoding to /dev/null,
 do not pay, so their unpack column is a decoder and hz's is a restore.
@@ -19,7 +20,7 @@ file (xz -9e takes minutes a model).
 import json, os, pathlib, re, shutil, subprocess, sys, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-HZ = ROOT / 'src' / 'hz'
+HZ = pathlib.Path(os.environ.get('HZ_BIN') or ROOT / 'src' / 'hz')     # HZ_BIN: a build kept aside while the tree is rebuilt
 WORK = ROOT / 'corpus' / 'modell' / 'matning'          # ignored by git, on a real disk
 
 def timed(cmd, **kw):
@@ -75,7 +76,12 @@ def main():
         result.append({'fil': label,
                        'rabyte': src.stat().st_size, 'rader': rows})
         shutil.rmtree(WORK, ignore_errors=True)
-    (ROOT / 'results' / 'weights.json').write_text(json.dumps(result, indent=1, ensure_ascii=False) + '\n')
+    # Files measured before and not named now keep their rows: the table
+    # grows a model at a time, and xz -9e on all of them again is hours.
+    out = ROOT / 'results' / 'weights.json'
+    kept = json.loads(out.read_text()) if out.exists() else []
+    named = {f['fil'] for f in result}
+    out.write_text(json.dumps([f for f in kept if f['fil'] not in named] + result, indent=1, ensure_ascii=False) + '\n')
     for f in result:
         print('\n%s — %s byte\n' % (f['fil'], f'{f["rabyte"]:,}'.replace(',', ' ')))
         print('| packer | bytes | ratio | pack | unpack | decoder alone |\n|:--|--:|--:|--:|--:|--:|')

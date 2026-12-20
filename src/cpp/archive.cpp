@@ -837,11 +837,11 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // honest half of the trade — a second shard starts from a cold
         // model — and it is the same trade the >= 64 MiB blocks have been
         // making since 2026-11-19.
-        if (cod == "nvcm" && o.codec.empty() && b.size() > SHARD_BYTES)
+        if (cod == "nvcm" && o.codec.empty() && b.size() > shard_bytes())
             cod = "nvcm-p";
-        if (cod == "dvz" && b.size() > SHARD_BYTES)
+        if (cod == "dvz" && b.size() > shard_bytes())
             cod = "dvz-p";
-        if (cod == "agz" && b.size() > SHARD_BYTES)
+        if (cod == "agz" && b.size() > shard_bytes())
             cod = "agz-p";
         if (cod == "opak-eskalera") {
             // Two questions, and the first one must be cheap.

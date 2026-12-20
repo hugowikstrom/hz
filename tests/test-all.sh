@@ -121,6 +121,53 @@ if [ -x /home/hugo/argus/src/argus ]; then
     then pass "agz: hz's build is byte-identical to upstream"
     else fail "agz: hz's build differs from upstream - the format has split"; fi
 fi
+# The sharded containers: a block cut into streams that are coded and
+# decoded at once.  The shard is 8 MiB and written into the container
+# (version 2); HZ_SHARD_MIB=1 makes three shards of a small file, so the
+# cut, the header and the join are exercised in seconds.  The same bytes
+# must come out whatever -j was (asked of the block: the register at the
+# tail carries the time), the tree must come back, and a container
+# claiming another shard size than its count implies must be refused.
+mkdir -p "$bits/shard/t"
+python3 - "$bits/shard/t/words.txt" <<'PY'
+import random, sys
+random.seed(7); w = [b'alpha', b'beta', b'gamma', b'delta', b'epsilon', b'zeta', b'eta', b'theta']
+out = bytearray()
+while len(out) < (5 << 19) + 4321: out += b' '.join(random.choice(w) for _ in range(12)) + b'\n'
+open(sys.argv[1], 'wb').write(out)
+PY
+for c in davinci argus; do
+    rm -rf "$bits/shard/o"
+    if HZ_SHARD_MIB=1 "$root/src/hz" pack "$bits/shard/t" "$bits/shard/$c.hz" --codec $c -q -j 8 \
+       && HZ_SHARD_MIB=1 "$root/src/hz" pack "$bits/shard/t" "$bits/shard/$c.1.hz" --codec $c -q -j 1 \
+       && "$root/src/hz" list "$bits/shard/$c.hz" | grep -q "$c-p" \
+       && cmp -s -n $(( $(stat -c %s "$bits/shard/$c.hz") - 4096 )) "$bits/shard/$c.hz" "$bits/shard/$c.1.hz" \
+       && "$root/src/hz" unpack "$bits/shard/$c.hz" "$bits/shard/o" -q && cmp -s "$bits/shard/t/words.txt" "$bits/shard/o/t/words.txt"
+    then pass "shards: $c in three 1 MiB shards, the same at -j 1 and -j 8, and restored"
+    else fail "shards: $c in three shards did not round-trip"; fi
+done
+python3 - "$bits/shard/davinci.hz" "$bits/shard/bad.hz" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); i = d.index(b'DVZP2\0')
+assert int.from_bytes(d[i+18:i+22], 'little') == 1 << 20
+d[i+18:i+22] = (2 << 20).to_bytes(4, 'little')         # three streams, and a shard size that implies two
+open(sys.argv[2], 'wb').write(d)
+PY
+rm -rf "$bits/shard/o"
+if ! "$root/src/hz" unpack "$bits/shard/bad.hz" "$bits/shard/o" -q 2>/dev/null
+then pass "shards: a container whose shard size does not match its count is refused"
+else fail "shards: a container with an implausible shard size was unpacked"; fi
+# The first container version fixed the shard at 32 MiB, so reading one
+# takes a block larger than that through a context mixer: minutes.  Run
+# with HZ_TEST_SLOW=1.
+if [ -n "${HZ_TEST_SLOW:-}" ]; then
+    mkdir -p "$bits/shard1/t"; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do cat "$bits/shard/t/words.txt"; done > "$bits/shard1/t/words.txt"
+    if HZ_SHARD_V1=1 "$root/src/hz" pack "$bits/shard1/t" "$bits/shard1/a.hz" --codec davinci -q \
+       && grep -q -a 'DVZP1' "$bits/shard1/a.hz" && ! grep -q -a 'DVZP2' "$bits/shard1/a.hz" \
+       && "$root/src/hz" unpack "$bits/shard1/a.hz" "$bits/shard1/o" -q && cmp -s "$bits/shard1/t/words.txt" "$bits/shard1/o/t/words.txt"
+    then pass "shards: a version-1 container (32 MiB shards) is still read"
+    else fail "shards: a version-1 container is no longer read"; fi
+fi
 # A tree of structured files must choose agz by itself, and must unpack.
 mkdir -p "$bits/agtree" && cp "$bits/rows.json" "$bits/rows.xml" "$bits/agtree/"
 if "$root/src/hz" pack "$bits/agtree" "$bits/agtree.hz" -q && "$root/src/hz" list "$bits/agtree.hz" | grep -q argus

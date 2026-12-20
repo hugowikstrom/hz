@@ -5,6 +5,7 @@
 #include "codec.hpp"
 #include "worker.hpp"
 #include <condition_variable>
+#include <future>
 #include <thread>
 #include <atomic>
 #include <functional>
@@ -367,9 +368,6 @@ Byte cm_run(const char *tool, const char *cmd, const u8 *d, size_t n, u64 need,
 // input, and room for the worker itself.
 u64 nv_need(int, size_t n) { return HZCM_TABLE + 2 * (u64)n + (16ull << 20); }
 
-Byte nvcm_run(const char *cmd, const u8 *d, size_t n) {
-    return cm_run("hzcm", cmd, d, n, nv_need(0, n));
-}
 
 // --- dvz: DaVinci -----------------------------------------------------------
 // The successor codec, wired in beside hzcm rather than over it, so an
@@ -391,9 +389,6 @@ u64 dv_need(int level, size_t n) {
     return (64ull << b) + 2 * (u64)n + (48ull << 20);
 }
 
-Byte dv_run(const char *cmd, const u8 *d, size_t n) {
-    return cm_run("davinci", cmd, d, n, dv_need(DV_LEVEL_MAX, n));
-}
 
 // --- agz: Argus -------------------------------------------------------------
 // DaVinci's model stack with a parser beside it for JSON, XML, line formats
@@ -403,9 +398,6 @@ Byte dv_run(const char *cmd, const u8 *d, size_t n) {
 // figure plus 32 MiB covers it.
 u64 ag_need(int level, size_t n) { return dv_need(level, n) + (32ull << 20); }
 
-Byte ag_run(const char *cmd, const u8 *d, size_t n) {
-    return cm_run("argus", cmd, d, n, ag_need(DV_LEVEL_MAX, n));
-}
 
 // --- the context-mixing ladder ----------------------------------------------
 // The three context mixers in one table, cheapest first, because they are
@@ -430,12 +422,13 @@ struct CmRung {
     const char *tool;                   // `hz <tool> pack|unpack`
     u64 (*need)(int level, size_t n);   // what the memory gate must admit
     const char *off;                    // env var that removes the rung, or null
+    char magic[6];                      // of its sharded container, version 1
 };
 
 const CmRung CM_LADDER[] = {
-    {"nvcm", "hzcm",    nv_need, nullptr},
-    {"dvz",  "davinci", dv_need, nullptr},
-    {"agz",  "argus",   ag_need, "HZ_NO_ARGUS"},
+    {"nvcm", "hzcm",    nv_need, nullptr,       {'N','V','C','M','P','1'}},
+    {"dvz",  "davinci", dv_need, nullptr,       {'D','V','Z','P','1'}},
+    {"agz",  "argus",   ag_need, "HZ_NO_ARGUS", {'A','G','Z','P','1'}},
 };
 constexpr size_t CM_RUNGS = sizeof CM_LADDER / sizeof *CM_LADDER;
 constexpr double CM_MARGIN = 0.98;      // a rung must be 2 % under the one below
@@ -480,16 +473,16 @@ size_t rung_probe(const CmRung &r, const u8 *d, size_t n) {
 // the header alone. The codec name "nvcm-p" is a format string: archives
 // using it need an nvz from 2026-11-19 or later (or any version, if the
 // block was small enough to stay plain "nvcm").
-constexpr size_t NVCM_SHARD = SHARD_BYTES;
-constexpr char NVCMP_MAGIC[6] = {'N','V','C','M','P','1'};
-// DaVinci's own container.  Same layout, different magic, because the shards
-// inside are a different bitstream and a reader must not be able to mistake
-// one for the other.
-constexpr char DVZP_MAGIC[6] = {'D','V','Z','P','1'};
-// And Argus's.  A shard boundary falls wherever 32 MiB falls, usually in the
-// middle of a document; the parser is tolerant by construction, so a shard
-// that starts mid-record costs it context for a few bytes and nothing else.
-constexpr char AGZP_MAGIC[6] = {'A','G','Z','P','1'};
+//
+// Version 2 of all three containers ('2' where the '1' stood) adds one
+// field: u32 shard bytes, after the raw total.  Version 1 is still read
+// and means 32 MiB.
+// Each mixer's container has a magic of its own (CM_LADDER), because the
+// shards inside are a different bitstream and a reader must not be able to
+// mistake one for the other.  A shard boundary falls wherever the shard
+// size falls, usually in the middle of a document; Argus's parser is
+// tolerant by construction, so a shard that starts mid-record costs it
+// context for a few bytes and nothing else.
 
 // The shard pool honors the caller's job budget. It used to ask the
 // hardware directly and ignore -j entirely, so `hz pack -j 1` on text
@@ -526,94 +519,84 @@ void shard_parallel(size_t count, int threads, const std::function<void(size_t)>
     if (!first_err.empty()) throw Error(first_err);
 }
 
-Byte shard_compress(const u8 *d, size_t n, int threads, const char *tool,
-                    const char magic[6]) {
-    const size_t K = (n + NVCM_SHARD - 1) / NVCM_SHARD;
+void put_le(Byte &out, u64 v, int bytes) { for (int i = 0; i < bytes; i++) out.push_back((u8)(v >> (8 * i))); }
+u64 get_le(const u8 *p, int bytes) { u64 v = 0; for (int i = 0; i < bytes; i++) v |= (u64)p[i] << (8 * i); return v; }
+
+Byte shard_compress(const u8 *d, size_t n, int threads, const CmRung &r) {
+    // HZ_SHARD_V1 writes the first version, for the test that it is still read.
+    const bool v1 = getenv("HZ_SHARD_V1") != nullptr;
+    const size_t shard = v1 ? SHARD_V1 : shard_bytes(), K = (n + shard - 1) / shard;
+    const int level = strcmp(r.tool, "hzcm") ? DV_SHARD_LEVEL : 0;
     std::vector<Byte> shards(K);
     shard_parallel(K, threads, [&](size_t i) {
-        size_t off = i * NVCM_SHARD;
-        size_t len = std::min(NVCM_SHARD, n - off);
-        const bool dv = strcmp(tool, "hzcm") != 0;
-        const bool ag = strcmp(tool, "argus") == 0;
-        const int lvl = dv ? DV_SHARD_LEVEL : 0;
-        shards[i] = cm_run(tool, "pack", d + off, len,
-                           ag ? ag_need(lvl, len)
-                           : dv ? dv_need(lvl, len)
-                              : HZCM_TABLE + 2 * (u64)len + (16ull << 20), lvl);
+        const size_t off = i * shard, len = std::min(shard, n - off);
+        shards[i] = cm_run(r.tool, "pack", d + off, len, r.need(level, len), level);
     });
-    Byte out;
-    out.insert(out.end(), magic, magic + 6);
-    auto u32v = [&](u32 v) { for (int i = 0; i < 4; i++) out.push_back((u8)(v >> (8*i))); };
-    auto u64v = [&](u64 v) { for (int i = 0; i < 8; i++) out.push_back((u8)(v >> (8*i))); };
-    u32v((u32)K);
-    u64v((u64)n);
-    for (const Byte &s : shards) u64v((u64)s.size());
+    Byte out(r.magic, r.magic + 6);
+    if (!v1) *std::find(out.begin(), out.end(), (u8)'1') = '2';
+    put_le(out, K, 4); put_le(out, n, 8);
+    if (!v1) put_le(out, shard, 4);
+    for (const Byte &s : shards) put_le(out, s.size(), 8);
     for (Byte &s : shards) { out.insert(out.end(), s.begin(), s.end()); Byte().swap(s); }
     return out;
 }
 
-Byte shard_decompress(const u8 *d, size_t n, int threads, const char *tool,
-                      const char magic[6], const char *label) {
-    if (n < 18 || memcmp(d, magic, 6)) throw Error(strf("%s: broken container", label));
-    size_t i = 6;
-    auto u32v = [&]() { u32 v = 0; for (int k = 0; k < 4; k++) v |= (u32)d[i+k] << (8*k); i += 4; return v; };
-    auto u64v = [&]() { u64 v = 0; for (int k = 0; k < 8; k++) v |= (u64)d[i+k] << (8*k); i += 8; return v; };
-    const u32 K = u32v();
-    const u64 raw_total = u64v();
-    if (i + (size_t)K * 8 > n) throw Error(strf("%s: truncated header", label));
-    std::vector<u64> clen(K);
-    for (u32 k = 0; k < K; k++) clen[k] = u64v();
-    std::vector<u64> coff(K);
-    u64 pos = i;
-    for (u32 k = 0; k < K; k++) { coff[k] = pos; pos += clen[k]; }
+Byte shard_decompress(const u8 *d, size_t n, int threads, const CmRung &r) {
+    const std::string name = std::string(r.codec) + "-p";
+    const char *label = name.c_str();
+    char two[6]; memcpy(two, r.magic, 6); *std::find(two, two + 6, '1') = '2';
+    const bool v2 = n >= 22 && !memcmp(d, two, 6);
+    if (n < 18 || (!v2 && memcmp(d, r.magic, 6))) throw Error(strf("%s: broken container", label));
+    const u32 K = (u32)get_le(d + 6, 4);
+    const u64 raw = get_le(d + 10, 8);
+    // The shard is what a worker is given memory for, so it is not believed
+    // past what any writer has cut; and the count must be the one it implies.
+    const u64 shard = v2 ? get_le(d + 18, 4) : SHARD_V1;
+    size_t i = v2 ? 22 : 18;
+    if (shard < (64u << 10) || shard > (256u << 20) || K != raw / shard + (raw % shard != 0))
+        throw Error(strf("%s: implausible shards", label));
+    if ((u64)K * 8 > n - i) throw Error(strf("%s: truncated header", label));
+    std::vector<u64> clen(K), coff(K);
+    u64 pos = i + (u64)K * 8;
+    for (u32 k = 0; k < K; k++) {
+        clen[k] = get_le(d + i + 8 * (size_t)k, 8); coff[k] = pos;
+        if (clen[k] > n - pos) throw Error(strf("%s: lengths do not match the container", label));
+        pos += clen[k];
+    }
     if (pos != n) throw Error(strf("%s: lengths do not match the container", label));
-    Byte out(raw_total);
+    Byte out(raw);
     shard_parallel(K, threads, [&](size_t k) {
-        size_t roff = k * NVCM_SHARD;
-        size_t rlen = std::min<size_t>(NVCM_SHARD, raw_total - roff);
-        // Unpack takes no level argument - it reads the level out of the
-        // shard's own header - but the gate still has to budget for what
-        // that worker will take, and budgeting for the worst case would
-        // give unpack half the workers pack had.  So read the level the
-        // same way the worker will: byte 7 of a DaVinci stream.  An
-        // unreadable or out-of-range byte falls back to the largest, and
-        // the worker is left to reject the stream and say why.
-        u64 need;
-        if (strcmp(tool, "hzcm") == 0) {
-            need = HZCM_TABLE + 2 * (u64)rlen + (16ull << 20);
-        } else {
-            int lvl = DV_LEVEL_MAX;
-            if (clen[k] > 7) {
-                const int h = d[coff[k] + 7];
-                if (h >= 1 && h <= 9) lvl = h;
-            }
-            // Argus keeps its level in the same byte.
-            need = strcmp(tool, "argus") == 0 ? ag_need(lvl, rlen) : dv_need(lvl, rlen);
-        }
-        Byte piece = cm_run(tool, "unpack", d + coff[k], clen[k], need);
+        const size_t roff = k * shard, rlen = std::min<u64>(shard, raw - roff);
+        // Unpack takes no level argument - the worker reads it out of the
+        // shard's own header, byte 7 of a DaVinci or Argus stream - but the
+        // gate has to budget for what that worker will take, and the worst
+        // case would give unpack half the workers pack had.  So the level
+        // is read here the same way; an unreadable one falls back to the
+        // largest, and the worker is left to reject the stream and say why.
+        const int h = clen[k] > 7 ? d[coff[k] + 7] : 0;
+        const Byte piece = cm_run(r.tool, "unpack", d + coff[k], clen[k],
+                                  r.need(h >= 1 && h <= 9 ? h : DV_LEVEL_MAX, rlen));
         if (piece.size() != rlen) throw Error(strf("%s: shard has the wrong length", label));
         memcpy(out.data() + roff, piece.data(), rlen);
     });
     return out;
 }
 
-Byte nvcmp_compress(const u8 *d, size_t n, int threads) {
-    return shard_compress(d, n, threads, "hzcm", NVCMP_MAGIC);
+// A context mixer by its register name: one stream ("dvz") or shards
+// ("dvz-p").  Archives from before the rename say "nvz" for hzcm.
+const CmRung *cm_named(const std::string &codec, bool *shards) {
+    *shards = codec.size() > 2 && codec.compare(codec.size() - 2, 2, "-p") == 0;
+    const std::string base = *shards ? codec.substr(0, codec.size() - 2) : codec == "nvz" ? "nvcm" : codec;
+    for (const CmRung &r : CM_LADDER) if (base == r.codec) return &r;
+    return nullptr;
 }
-Byte nvcmp_decompress(const u8 *d, size_t n, int threads) {
-    return shard_decompress(d, n, threads, "hzcm", NVCMP_MAGIC, "nvcm-p");
-}
-Byte dvzp_compress(const u8 *d, size_t n, int threads) {
-    return shard_compress(d, n, threads, "davinci", DVZP_MAGIC);
-}
-Byte dvzp_decompress(const u8 *d, size_t n, int threads) {
-    return shard_decompress(d, n, threads, "davinci", DVZP_MAGIC, "dvz-p");
-}
-Byte agzp_compress(const u8 *d, size_t n, int threads) {
-    return shard_compress(d, n, threads, "argus", AGZP_MAGIC);
-}
-Byte agzp_decompress(const u8 *d, size_t n, int threads) {
-    return shard_decompress(d, n, threads, "argus", AGZP_MAGIC, "agz-p");
+
+Byte cm_code(const std::string &codec, const char *cmd, const u8 *d, size_t n, int threads, bool *mine) {
+    bool shards;
+    const CmRung *r = cm_named(codec, &shards);
+    if (!(*mine = r != nullptr)) return {};
+    if (!shards) return cm_run(r->tool, cmd, d, n, r->need(DV_LEVEL_MAX, n));
+    return *cmd == 'p' ? shard_compress(d, n, threads, *r) : shard_decompress(d, n, threads, *r);
 }
 
 }  // namespace
@@ -1414,12 +1397,9 @@ Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
     if (codec == "ra")   return Byte(d, d + n);
     if (codec == "xz9e")    return xz_compress(d, n, threads, 2, concurrent);
     if (codec == "xz9e-j0") return xz_compress(d, n, threads, 0, concurrent);
-    if (codec == "nvcm") return nvcm_run("pack", d, n);
-    if (codec == "nvcm-p") return nvcmp_compress(d, n, threads);
-    if (codec == "dvz")   return dv_run("pack", d, n);
-    if (codec == "dvz-p") return dvzp_compress(d, n, threads);
-    if (codec == "agz")   return ag_run("pack", d, n);
-    if (codec == "agz-p") return agzp_compress(d, n, threads);
+    bool cm;
+    Byte mixed = cm_code(codec, "pack", d, n, threads, &cm);
+    if (cm) return mixed;
     if (codec == "nvlz") {
         // The GPU codec lives in hzgpu — a separate program, because the
         // Vulkan dependency must not get into nvz. A measurement
@@ -1439,13 +1419,9 @@ Byte decompress(const std::string &codec, const u8 *d, size_t n, u64 raw_len,
                 int threads) {
     if (codec == "ra")   return Byte(d, d + n);
     if (codec.rfind("xz9e", 0) == 0) return xz_decompress(d, n, raw_len);
-    if (codec == "nvcm" || codec == "nvz")   // old archives say "nvz" (pre-rename)
-        return nvcm_run("unpack", d, n);
-    if (codec == "nvcm-p") return nvcmp_decompress(d, n, threads);
-    if (codec == "dvz")   return dv_run("unpack", d, n);
-    if (codec == "dvz-p") return dvzp_decompress(d, n, threads);
-    if (codec == "agz")   return ag_run("unpack", d, n);
-    if (codec == "agz-p") return agzp_decompress(d, n, threads);
+    bool cm;
+    Byte mixed = cm_code(codec, "unpack", d, n, threads, &cm);
+    if (cm) return mixed;
     if (codec == "nvlz") {
         int exit_code = 0;
         Byte out = run_program(sibling_binary("hzgpu"), {"unpack", "--quiet"}, d, n, &exit_code);
@@ -1500,6 +1476,18 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         }
     }
     size_t pn = probe.size();
+    // Every rung of the ladder is asked now, each on a thread of its own,
+    // while zstd and xz are asked here.  They were asked one after another
+    // - a minute a class on this machine, with twenty cores idle - and
+    // Argus only once DaVinci had won; asked at once the probe takes as
+    // long as its slowest question.  The answers and what is done with
+    // them are the same, so the archive is the same bytes.
+    std::future<size_t> rung_asked[CM_RUNGS];
+    if (with_cm)
+        for (size_t i = 0; i < CM_RUNGS; i++)
+            if (rung_enabled(CM_LADDER[i]))
+                rung_asked[i] = std::async(std::launch::async, rung_probe, std::cref(CM_LADDER[i]),
+                                           probe.data(), pn);
     size_t zb = zstd_compress("zstd19", probe.data(), pn, 1).size();
 
     // xz on the sample is the probe's most expensive item. Two measured
@@ -1582,12 +1570,10 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // the margin below send a block back down to the cheaper model.  Argus
     // is NOT probed here: it writes DaVinci's bytes wherever it finds no
     // structure, so there is nothing to learn from it until DaVinci has
-    // won, and it is asked one rung further down in the code.
+    // won, and its answer is read one rung further down in the code.
     size_t rung_bytes[CM_RUNGS] = {0};
-    if (with_cm)
-        for (size_t i = 0; i + 1 < CM_RUNGS; i++)
-            if (rung_enabled(CM_LADDER[i]))
-                rung_bytes[i] = rung_probe(CM_LADDER[i], probe.data(), pn);
+    for (size_t i = 0; i < CM_RUNGS; i++)
+        if (rung_asked[i].valid()) rung_bytes[i] = rung_asked[i].get();
     // What the ladder achieved at all, for the gate against zstd and xz. It
     // is the BEST of the rungs and not hzcm's own figure: DaVinci is
     // measured 8-10 % under hzcm, so a block where only DaVinci clears the
@@ -1660,7 +1646,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         // gets it; anyone who would rather have the time sets HZ_NO_ARGUS.
         const CmRung &top = CM_LADDER[CM_RUNGS - 1];
         if (chosen && strcmp(chosen->codec, "dvz") == 0 && rung_enabled(top)) {
-            size_t ab = rung_probe(top, probe.data(), pn);
+            const size_t ab = rung_bytes[CM_RUNGS - 1];
             if (ab && (double)ab < (double)held * CM_MARGIN) return top.codec;
         }
         if (chosen) return chosen->codec;

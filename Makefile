@@ -139,7 +139,7 @@ man: man/hzcm.1 man/hz.1 man/hzjpg.1
 
 # Release tarball from git, the artifact a distribution package builds from.
 # git archive guarantees the tarball holds exactly what is committed.
-VERSION ?= 2.0
+VERSION ?= 2.1
 dist:
 	mkdir -p dist
 	git archive --format=tar.gz --prefix=hz-$(VERSION)/ \

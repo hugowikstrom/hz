@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Block codecs: compression, decompression and codec selection.
 #pragma once
+#include <cstdlib>
 #include <functional>
 #include <cstdio>
 #include "hz.hpp"
@@ -72,6 +73,31 @@ constexpr size_t PROBE_BYTES = 4u << 20;
 // block is worth cutting, and that decision has to be made out of the same
 // number the cut is made with. It used to be made out of a second copy of
 // it, and the copy was wrong: see the threshold in archive.cpp.
-constexpr size_t SHARD_BYTES = 32u << 20;
+//
+// A context mixer decodes one bit at a time and no faster than it coded, so
+// the only way a block unpacks faster is as more streams at once: the shard
+// IS the unpack speed.  It was 32 MiB, fixed by the format; the second
+// container version writes it down, and it is 8 MiB.  MEASURED against one
+// stream over 32 MiB (DaVinci level 5 / hzcm):
+//
+//                        16 MiB           8 MiB            4 MiB
+//     wikitext        +1.77 / +1.52   +4.32 / +3.70   +7.28 / +6.22 %
+//     four file kinds +0.07 / +0.11   -1.44 / +0.63   -1.26 / +1.19 %
+//     x86 binary          - / +0.12       - / +0.88       - / +1.88 %
+//
+// One kind of text all the way through is the worst case and pays four
+// percent for four times the streams; a block of several kinds - which is
+// what an archive is - pays under one, or gains, because each shard keeps
+// a model of its own kind.  Warming every shard on the block's first
+// megabytes was MEASURED too and is not done: it took 1.3 % back on
+// wikitext at the same latency, lost 1 % on the x86 binary, and needs
+// three times the workers the memory gate admits.
+constexpr size_t SHARD_V1    = 32u << 20;   // what a version-1 container means
+constexpr size_t SHARD_BYTES = 8u << 20;    // what is written now
+inline size_t shard_bytes() {                // SHARD_BYTES, or HZ_SHARD_MIB for measuring
+    const char *v = getenv("HZ_SHARD_MIB");
+    const long m = v ? atol(v) : 0;
+    return m >= 1 && m <= 256 ? (size_t)m << 20 : SHARD_BYTES;
+}
 
 }  // namespace hz

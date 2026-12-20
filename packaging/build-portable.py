@@ -83,7 +83,7 @@ if ($path -notlike "*$dst*") {
     Write-Host "hz installed in $dst."
 }""".split('\n')) + '\r\n'
 
-# --- zipapp: python3 hz-2.0.pyz <cmd> ... ---------------------------------
+# --- zipapp: python3 hz-2.1.pyz <cmd> ... ---------------------------------
 buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
     zi = zipfile.ZipInfo("__main__.py", date_time=ZDATE)
