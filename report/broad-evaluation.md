@@ -1566,10 +1566,13 @@ and a lower DaVinci level for the shards (level 3 against 4: 33.9 s
 against 35.0 s). The vendored trees are as they were.
 
 What the machine does have is cores the mixers were not using. A block
-used to be cut into 32 MiB shards only from 64 MiB up, and each shard's
-worker reserves a table sized for its shard, so the memory gate let few
-of them run at once. 2.1 cuts every block larger than one shard into
-8 MiB shards. The cost was measured before the size was chosen:
+used to be cut into 32 MiB shards only from 64 MiB up, so everything
+below that was one stream on one core, and a block of 100 MiB was four.
+2.1 cuts every block larger than one shard into 8 MiB shards. A worker
+does not get cheaper by it: DaVinci's table at level 5 is 256 MiB from
+4 MiB of input up, so a worker reserves 320 MiB for an 8 MiB shard and
+368 for one of 32, and where the memory gate was already the limit
+nothing is gained (the 491 MB block at the end of this section). The cost was measured before the size was chosen:
 
 | shard | wikitext, DaVinci L5 | wikitext, hzcm | four kinds of file, DaVinci / hzcm | x86 binary, hzcm |
 |:--|--:|--:|--:|--:|
@@ -1610,6 +1613,45 @@ and the gate has to admit three times the workers.
 0.10 and 0.53 s; xz's decoder is single-threaded per block and was left
 alone), the weight coder, and a forced single stream. One core of a
 context mixer is exactly as slow as before.
+
+**The models again, 2.0 against 2.1.** The thirteen files were packed
+once more with both binaries, one after the other on the same clock,
+unpacked and compared. The weight coder was not touched by the speed
+work and the measurement says so — the sizes differ by the bytes of a
+timestamp, and the times by the machine's load, which this run had (the
+unpack column spans 1.2 to 18 s for work that took 1.3 to 6.2 s in the
+first run). `zstd -3 -T0` is added as the fast reference; zstd −19 and
+xz are the first run's.
+
+| file | bytes | hz 2.0 `modell` | hz 2.1 `modell` | 2.0 pack / unpack | 2.1 pack / unpack | zstd −3 | zstd −3 packs | zstd −19 | xz −9e |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| `qwen2.5-0.5b-q4_k_m.gguf` | 491 400 032 | 448 911 722 | **448 911 722** | 15.6 s / 1.9 s | 13.2 s / 4.6 s | 477 420 582 | 0.5 s | 476 500 491 | 477 688 136 |
+| `tinyllama-1.1b-Q4_K_M.gguf` | 668 788 096 | 632 158 957 | **632 158 957** | 11.3 s / 7.7 s | 9.3 s / 6.6 s | 655 929 536 | 0.6 s | 654 781 145 | 656 409 700 |
+| `smollm2-360m.safetensors` | 723 674 912 | 476 794 911 | **476 794 914** | 9.7 s / 8.1 s | 6.9 s / 3.3 s | 565 609 036 | 0.5 s | 550 605 803 | 508 586 028 |
+| `llama-3.2-1b-IQ4_XS.gguf` | 743 141 504 | 707 823 966 | **707 823 966** | 13.8 s / 2.1 s | 13.0 s / 1.2 s | 733 582 360 | 0.8 s | 728 629 228 | 730 852 276 |
+| `tinyllama-1.1b-Q5_0.gguf` | 767 001 984 | 699 139 930 | **699 139 930** | 9.3 s / 4.7 s | 12.3 s / 8.2 s | 765 045 620 | 0.6 s | 764 481 773 | 764 534 280 |
+| `llama-3.2-1b-Q4_K_M.gguf` | 807 694 464 | 760 636 756 | **760 636 752** | 12.3 s / 1.5 s | 11.8 s / 1.5 s | 791 440 476 | 0.8 s | 789 006 270 | 791 563 212 |
+| `deepseek-r1-1.5b-IQ3_M.gguf` | 876 941 408 | 829 922 739 | **829 922 734** | 13.9 s / 2.6 s | 13.7 s / 1.9 s | 863 972 848 | 1.2 s | 860 503 833 | 860 635 044 |
+| `qwen2.5-0.5b-bf16.safetensors` | 988 097 824 | 651 952 979 | **651 952 978** | 7.8 s / 2.2 s | 6.8 s / 4.3 s | 769 511 592 | 0.8 s | 748 323 832 | 693 112 636 |
+| `llama-3.2-1b-Q8_0.gguf` | 1 321 083 008 | 1 221 003 253 | **1 221 003 255** | 22.1 s / 2.4 s | 21.6 s / 1.6 s | 1 263 373 849 | 1.5 s | 1 262 285 661 | 1 273 763 592 |
+| `deepseek-r1-1.5b-Q6_K.gguf` | 1 464 178 784 | 1 387 639 466 | **1 387 639 466** | 18.1 s / 2.0 s | 14.5 s / 3.4 s | 1 451 835 809 | 1.3 s | 1 445 834 678 | 1 448 674 368 |
+| `phi-3-mini-q4.gguf` | 2 393 231 072 | 2 270 853 703 | **2 270 853 703** | 18.6 s / 13.2 s | 18.3 s / 18.1 s | 2 362 268 868 | 1.9 s | 2 359 348 565 | 2 363 830 768 |
+| `deepseek-r1-1.5b-f16.gguf` | 3 560 416 352 | 2 324 034 778 | **2 324 034 779** | 22.7 s / 9.5 s | 26.9 s / 9.4 s | 2 718 647 476 | 4.2 s | 2 669 268 955 | 2 491 857 284 |
+| `mistral-7b-Q4_K_M.gguf` | 4 368 439 584 | 4 123 125 106 | **4 123 125 109** | 31.0 s / 5.3 s | 22.9 s / 13.2 s | 4 289 722 582 | 4.0 s | 4 280 392 322 | 4 288 226 504 |
+| **all thirteen** | 19 174 089 024 | 16 533 998 266 | **16 533 998 265** | 206 s / 63 s | 191 s / 77 s | 17 708 360 634 | 19 s | 17 589 962 556 | 17 349 733 828 |
+
+All thirteen: hz removes 13.77 % in 191 s (96 MiB/s), `zstd -3` 7.64 %
+in 19 s, `zstd -19 --long` 8.26 % and `xz -9e` 9.51 % in 28 and 79
+minutes.
+
+The smallest of them, `qwen2.5-0.5b-q4_k_m.gguf`, also went through mode
+`small`, where it is one block of 469 MiB that the probe gives to
+DaVinci: 461 829 363 bytes in 728 s and 317 s with 2.0, 462 121 006 in
+654 s and 327 s with 2.1 — no faster, because about nine workers of
+320 MiB were all that a machine with 6 GiB to spare let through, with
+either shard size. Mode `modell` makes 448 911 722 bytes of the same file
+in 13 s. A lower DaVinci level for the shards would halve a worker's
+table and is the obvious next thing to measure; it has not been.
 
 **The format.** The shard size is written in the container, whose magic
 gained a version (`NVCMP2`, `DVZP2`, `AGZP2`): magic, shard count, raw

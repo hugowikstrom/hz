@@ -301,10 +301,13 @@ A context mixer decodes exactly as slowly as it encodes — every bit goes
 through the whole model before the next can be read — and its inner loop
 waits on memory, not on arithmetic: building hzcm for the machine's own
 instruction set, a prefetch pass over DaVinci's buckets and a lower level per shard were all
-measured and moved nothing. What can be had is more streams at once. A
-worker's table is sized by its shard, so four 8 MiB shards fit through the
-memory gate where one of 32 MiB did, and a block between 8 and 64 MiB,
-which used to be one stream on one core, is now cut too. The three rungs
+measured and moved nothing. What can be had is more streams at once: a block
+between 8 and 64 MiB, which used to be one stream on one core, is now
+cut, and a block above that into four times as many pieces. A worker
+does not get cheaper by it — DaVinci at level 5 reserves 320 MiB for an
+8 MiB shard and 368 for one of 32 — so a block so large that the memory
+gate was already the limit gains nothing: a 491 MB model file in mode
+`small` took 728 s and 317 s with 2.0 and 654 s and 327 s with 2.1. The three rungs
 of the ladder (hzcm, DaVinci, Argus) are also asked at the same time in
 the probe instead of one after another; the decisions are the same.
 
