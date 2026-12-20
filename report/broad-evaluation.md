@@ -1548,6 +1548,10 @@ over 900: what the clock measured is this disk accepting 42 GB while the
 machine was 36 GiB into swap, not the decoder. That reading is an
 inference from the smaller files, not a measurement of its own — the
 decoder was not timed apart from the write on this file.
+`zstd -19 --long=27 -T0` on the same file gives 41 729 279 849 bytes
+(−1.86 %) in 2 483 s, part of that time with the test suite running
+beside it: the weight coder's archive is 3.52 % smaller and was packed
+in a ninth of the time. `xz -9e` had not finished when this was written.
 
 **The speed of the context mixers.** hzcm, DaVinci and Argus decode as
 slowly as they encode, and profiling DaVinci says why nothing local
