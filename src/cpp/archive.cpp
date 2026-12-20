@@ -1162,10 +1162,12 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                 // it is the slowest thing in the unpack (weights.cpp has
                 // the measurement).  HZ_SUM_WHOLE=1 computes it anyway,
                 // and so does `hz -t`, whose business is the register.
-                // The tensor container and a stored block have no sums of
-                // their own, and the whole file is summed as it is written.
+                // A stored block has no sums of its own, nor has a tensor
+                // container of version 1, and the whole file is then
+                // summed as it is written.
                 const u8 *packed = mapped_archive.p + bl.off;
-                const bool by_part = bl.codec == "wts" && wts_has_sums(packed, (size_t)bl.clen)
+                const bool by_part = ((bl.codec == "wts" && wts_has_sums(packed, (size_t)bl.clen))
+                                      || (bl.codec == "tsr" && tsr_has_sums(packed, (size_t)bl.clen)))
                                      && !o.sum_whole && !getenv("HZ_SUM_WHOLE");
                 Blake2b sum;
                 try {
@@ -1179,7 +1181,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                         hasher.join();
                     };
                     if (bl.codec == "wts") wts_decompress_to(packed, (size_t)bl.clen, bl.raw_len, jobs, by_part, sink);
-                    else if (bl.codec == "tsr") tsr_decompress_to(packed, (size_t)bl.clen, bl.raw_len, jobs, sink);
+                    else if (bl.codec == "tsr") tsr_decompress_to(packed, (size_t)bl.clen, bl.raw_len, jobs, by_part, sink);
                     else {
                         if (bl.clen != bl.raw_len) throw Error(s + ": a stored block of the wrong length");
                         for (u64 at = 0; at < bl.clen; at += (u64)64 << 20) sink(packed + at, (size_t)std::min<u64>((u64)64 << 20, bl.clen - at));

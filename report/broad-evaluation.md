@@ -1416,8 +1416,9 @@ memory does):
 
 | | time | peak memory |
 |:--|--:|--:|
-| packed, streamed, to 297 673 384 bytes | 274.6 s | 2.3 GiB |
-| unpacked, streamed | 4.8 s | 0.8 GiB |
+| packed, streamed, to 297 673 657 bytes | 275–368 s | 2.3 GiB |
+| unpacked, streamed, one sum over the file | 4.8 s | 0.8 GiB |
+| unpacked, streamed, a sum on every chunk | 3.3–4.2 s | 2.5–2.9 GiB |
 | unpacked, in memory | 6.2 s | 5.0 GiB |
 
 Streamed blocks are packed one after another, each on the cores it has
@@ -1425,8 +1426,17 @@ work for, and this container's chunks are 32 or 128 MiB: six files of 50
 to 150 MB streamed took 301 s where side by side in memory they took
 157. So it streams from 1 GiB, four times the size at which a file
 becomes a block of its own, where the file alone keeps the cores busy.
-Its chunks carry no sums, so the file's checksum is computed as it is
-written — one thread, 2 s/GiB, and now the slowest thing in that unpack.
+Its chunks carried no sums, so the file's checksum was one thread at
+2 s/GiB and the slowest thing in that unpack. They now do (container
+version 2; version 1 is still read) — and the first measurement with them
+was *slower*, 6.2 s: a chunk of token ids is 128 MiB, a 256 MiB window
+holds two, and the summing had moved from the writer's thread into a
+decoding stage that only two threads were in. With sums by chunk the
+window is memory for time (512 MiB 4.3 s, 1 GiB 3.6 s, 2 GiB 2.6 s at
+1.7, 3.3 and 4.6 GiB), so it is sized from what is free: a sixteenth of
+it, between 256 MiB and 1 GiB. Where that holds fewer than four chunks
+the reader goes back to the one sum over the file, which is then the
+faster check (5.1 s).
 
 **Tried and not kept, measured:**
 

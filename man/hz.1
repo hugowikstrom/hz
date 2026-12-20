@@ -124,9 +124,9 @@ relies on those for such a file;
 also computes the sum of the whole file and compares it with the
 register's.
 Token ids, JSON lines and other files in the tensor container are
-streamed the same way from 1 GiB, and a file that is stored as it is from
-256 MiB; those carry no sums per part, and the file's checksum is
-computed as it is written.
+streamed the same way from 1 GiB, with a sum on every chunk, and a file
+that is stored as it is from 256 MiB; a stored file has no sums of its
+own, and its checksum is computed as it is written.
 .TP
 .BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|weights|hzlz"
 Force one codec instead of probing. Exists for measurements, and for

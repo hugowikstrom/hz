@@ -437,6 +437,15 @@ if HZ_ALONE_FROM=$from "$hz" pack "$bits/modtr" "$bits/tr-str.hz" --mode modell 
    && [ "$("$hz" list "$bits/tr-str.hz" | grep -c ' tensor ')" -ge 2 ]
 then pass "modell: token ids and JSON lines streamed to and from the archive, both readers agree"
 else fail "modell: training data did not come back through the streaming path"; fi
+# The tensor container gained a sum per chunk (version 2).  One written the
+# old way must still be read, by both readers, and is 16 bytes a chunk
+# smaller for it.
+if HZ_TSR_V1=1 HZ_ALONE_FROM=$from "$hz" pack "$bits/modtr" "$bits/tr-v1.hz" --mode modell -q \
+   && [ "$(stat -c%s "$bits/tr-v1.hz")" -lt "$(stat -c%s "$bits/tr-str.hz")" ] \
+   && HZ_ALONE_FROM=$from "$hz" unpack "$bits/tr-v1.hz" "$bits/trv1.ut" -q && diff -r "$bits/modtr" "$bits/trv1.ut/modtr" > /dev/null \
+   && "$hz" unpack "$bits/tr-v1.hz" "$bits/trv1m.ut" -q && diff -r "$bits/modtr" "$bits/trv1m.ut/modtr" > /dev/null
+then pass "modell: a tensor container of version 1 is still read, streamed and in memory"
+else fail "modell: a version 1 tensor container did not come back"; fi
 # A file nothing shrinks is stored as it is, and a large one is written
 # from its map and read back from the archive's without a copy in between.
 mkdir -p "$bits/modra"

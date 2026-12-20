@@ -400,8 +400,9 @@ and unpacked straight into the file, each 16 MiB part carrying its own
 BLAKE2b sum. The 5.85 GB Qwen file above was packed with 2.4 GiB and
 unpacked with 0.8 GiB of memory, on a machine that could not have held it
 twice. Training data in the tensor container streams the same way from
-1 GiB: 2.2 GB of token ids unpack in 4.8 s with 0.8 GiB of memory, where
-holding the file took 5.0 GiB.
+1 GiB: 2.2 GB of token ids unpack in 3.3–4.2 s with 2.5–2.9 GiB of memory
+(5.1 s with 0.8 GiB when little is free), where holding the file took
+6.2 s and 5.0 GiB.
 
 Eleven quantisations of one model (bge-m3, made with `llama-quantize`),
 every archive unpacked and compared:
@@ -834,7 +835,7 @@ outside that boundary.
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 98 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 99 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed
