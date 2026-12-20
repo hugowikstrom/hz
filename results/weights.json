@@ -248,5 +248,475 @@
     "identisk": true
    }
   ]
+ },
+ {
+  "fil": "qwen2.5-0.5b-q4_k_m.gguf",
+  "rabyte": 491400032,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 448911718,
+    "packsek": 14.1,
+    "uppacksek": 1.74,
+    "avkodsek": 0.308,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 476489139,
+    "packsek": 25.4,
+    "uppacksek": 1.05,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 476500491,
+    "packsek": 53.3,
+    "uppacksek": 0.45,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 477688136,
+    "packsek": 159.3,
+    "uppacksek": 6.58,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "qwen2.5-0.5b-bf16.safetensors",
+  "rabyte": 988097824,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 651952977,
+    "packsek": 8.4,
+    "uppacksek": 1.94,
+    "avkodsek": 0.606,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 666329371,
+    "packsek": 123.3,
+    "uppacksek": 1.97,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 748323832,
+    "packsek": 133.0,
+    "uppacksek": 3.67,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 693112636,
+    "packsek": 348.5,
+    "uppacksek": 11.41,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "smollm2-360m.safetensors",
+  "rabyte": 723674912,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 476794910,
+    "packsek": 7.0,
+    "uppacksek": 1.31,
+    "avkodsek": 0.505,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 490153716,
+    "packsek": 99.9,
+    "uppacksek": 1.27,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 550605803,
+    "packsek": 90.8,
+    "uppacksek": 2.99,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 508586028,
+    "packsek": 301.5,
+    "uppacksek": 10.96,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "tinyllama-1.1b-Q4_K_M.gguf",
+  "rabyte": 668788096,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 632158956,
+    "packsek": 8.0,
+    "uppacksek": 1.66,
+    "avkodsek": 0.422,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 654990767,
+    "packsek": 31.0,
+    "uppacksek": 1.51,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 654781145,
+    "packsek": 64.1,
+    "uppacksek": 1.25,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 656409700,
+    "packsek": 165.9,
+    "uppacksek": 8.67,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "tinyllama-1.1b-Q5_0.gguf",
+  "rabyte": 767001984,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 699139926,
+    "packsek": 11.7,
+    "uppacksek": 1.67,
+    "avkodsek": 0.501,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 764488839,
+    "packsek": 34.9,
+    "uppacksek": 1.7,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 764481773,
+    "packsek": 69.4,
+    "uppacksek": 0.31,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 764534280,
+    "packsek": 169.8,
+    "uppacksek": 1.08,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "llama-3.2-1b-IQ4_XS.gguf",
+  "rabyte": 743141504,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 707823962,
+    "packsek": 13.2,
+    "uppacksek": 2.22,
+    "avkodsek": 0.436,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 730074796,
+    "packsek": 35.3,
+    "uppacksek": 1.1,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 728629228,
+    "packsek": 65.4,
+    "uppacksek": 1.41,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 730852276,
+    "packsek": 164.5,
+    "uppacksek": 9.22,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "llama-3.2-1b-Q4_K_M.gguf",
+  "rabyte": 807694464,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 760636752,
+    "packsek": 11.8,
+    "uppacksek": 1.27,
+    "avkodsek": 0.633,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 789063592,
+    "packsek": 41.1,
+    "uppacksek": 2.92,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 789006270,
+    "packsek": 71.0,
+    "uppacksek": 1.5,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 791563212,
+    "packsek": 165.9,
+    "uppacksek": 8.6,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "llama-3.2-1b-Q8_0.gguf",
+  "rabyte": 1321083008,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 1221003253,
+    "packsek": 21.6,
+    "uppacksek": 2.59,
+    "avkodsek": 1.065,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 1262214330,
+    "packsek": 57.3,
+    "uppacksek": 2.05,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 1262285661,
+    "packsek": 105.0,
+    "uppacksek": 2.02,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 1273763592,
+    "packsek": 319.4,
+    "uppacksek": 9.99,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "deepseek-r1-1.5b-IQ3_M.gguf",
+  "rabyte": 876941408,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 829922732,
+    "packsek": 11.1,
+    "uppacksek": 1.95,
+    "avkodsek": 0.486,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 860257180,
+    "packsek": 34.9,
+    "uppacksek": 1.92,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 860503833,
+    "packsek": 75.9,
+    "uppacksek": 0.89,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 860635044,
+    "packsek": 155.0,
+    "uppacksek": 5.43,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "deepseek-r1-1.5b-Q6_K.gguf",
+  "rabyte": 1464178784,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 1387639459,
+    "packsek": 14.3,
+    "uppacksek": 1.63,
+    "avkodsek": 0.963,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 1445384333,
+    "packsek": 54.1,
+    "uppacksek": 1.86,
+    "avkodsek": 0.0,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 1445834678,
+    "packsek": 104.4,
+    "uppacksek": 1.53,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 1448674368,
+    "packsek": 307.9,
+    "uppacksek": 4.34,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "deepseek-r1-1.5b-f16.gguf",
+  "rabyte": 3560416352,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 2324034776,
+    "packsek": 17.8,
+    "uppacksek": 6.16,
+    "avkodsek": 3.96,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 2669268955,
+    "packsek": 410.0,
+    "uppacksek": 10.64,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 2491857284,
+    "packsek": 1162.4,
+    "uppacksek": 15.87,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "phi-3-mini-q4.gguf",
+  "rabyte": 2393231072,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 2270853701,
+    "packsek": 21.6,
+    "uppacksek": 3.72,
+    "avkodsek": 1.843,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 2359348565,
+    "packsek": 160.3,
+    "uppacksek": 3.56,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 2363830768,
+    "packsek": 476.4,
+    "uppacksek": 8.2,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "mistral-7b-Q4_K_M.gguf",
+  "rabyte": 4368439584,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 4123125101,
+    "packsek": 31.3,
+    "uppacksek": 4.53,
+    "avkodsek": 3.49,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 4280392322,
+    "packsek": 278.2,
+    "uppacksek": 8.41,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 4288226504,
+    "packsek": 834.6,
+    "uppacksek": 17.9,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
  }
 ]

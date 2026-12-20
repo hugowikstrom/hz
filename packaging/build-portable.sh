@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 V=2.1
-STAMP="2026-11-19 00:00:00"
+STAMP="2026-12-20 00:00:00"
 mkdir -p dist
 python3 packaging/build-portable.py "$V" "$STAMP"
 (cd dist && sha256sum hz-$V.pyz hz-$V-macos.tar.gz hz-$V-windows.zip hz-$V.tar.gz 2>/dev/null > SHA256SUMS)

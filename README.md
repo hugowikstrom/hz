@@ -240,7 +240,7 @@ only taken below 64 MiB.
 
 The price is ~0.3 MB/s per stream against hzcm's ~1, which is why only mode
 `small` uses it, only on blocks where it wins the probe, and in parallel
-shards above 64 MiB. hzcm stays in the binary: every archive ever written
+8 MiB shards on every block larger than one shard. hzcm stays in the binary: every archive ever written
 with it still unpacks, and `--codec hzcm` still forces it.
 
 ### The shards run at level 5, because they cannot fill level 6
@@ -295,6 +295,44 @@ scalar path is what ships, and the test suite checks that those bytes are
 identical to an upstream build with AVX-512 — otherwise an archive written
 on one machine would stop being readable on another.
 
+### 2.1: the shards are 8 MiB, and the probe asks everyone at once
+
+A context mixer decodes exactly as slowly as it encodes — every bit goes
+through the whole model before the next can be read — and its inner loop
+waits on memory, not on arithmetic: building hzcm for the machine's own
+instruction set, a prefetch pass over DaVinci's buckets and a lower level per shard were all
+measured and moved nothing. What can be had is more streams at once. A
+worker's table is sized by its shard, so four 8 MiB shards fit through the
+memory gate where one of 32 MiB did, and a block between 8 and 64 MiB,
+which used to be one stream on one core, is now cut too. The three rungs
+of the ladder (hzcm, DaVinci, Argus) are also asked at the same time in
+the probe instead of one after another; the decisions are the same.
+
+Mode `small`, no other option, the 2.0 binary against 2.1 on a quiet
+machine, every archive unpacked and compared with the tree:
+
+| corpus | 2.0 bytes | 2.1 bytes | | 2.0 pack / unpack | 2.1 pack / unpack | unpack |
+|:--|--:|--:|--:|--:|--:|--:|
+| enwik8, 100 MB of one text | 20 637 405 | 21 508 503 | +4.22 % | 190 s / 142 s | 66 s / 43 s | 3.3× |
+| Silesia, 212 MB in 12 files | 39 898 459 | 40 068 122 | +0.43 % | 259 s / 213 s | 139 s / 110 s | 1.9× |
+| `corpus/kod`, 69 MB of source | 7 371 979 | 7 529 283 | +2.13 % | 253 s / 203 s | 81 s / 55 s | 3.7× |
+
+The cost is what a shard has not seen: on one homogeneous text it is the
+4 % above, on files of different kinds it is a fraction of that, because
+a shard boundary there mostly falls where the content changes anyway.
+Priming each shard with the block's first megabytes was measured and
+halved the cost on wikitext, but made an x86 binary and a mixed block
+worse and took a quarter to a half more CPU; it is not in.
+`HZ_SHARD_MIB=32` gives the old shard size back, `--codec davinci` on a block under one shard is
+still the single stream, and `--codec hzcm` always is.
+
+The shard size is now written in the container (`NVCMP2`, `DVZP2`,
+`AGZP2`), so it can change again without a format change. 2.1 reads
+every archive 2.0 wrote; 2.0 does not read a sharded block written by
+2.1. The result tables further down were measured with 2.0 and have not
+been run again: in mode `small` their sizes and times move as the three
+rows above do.
+
 ### Argus: DaVinci with a parser, where the data has structure
 
 Since 2026-12-13 a block DaVinci has won gets one more question. **Argus**
@@ -326,7 +364,7 @@ writes upstream's bytes.
 |:--|:--|:--|
 | `fast` | zstd −3, no transforms | matches a plain `tar \| zstd -3` script (`-1`) |
 | `normal` | transforms on; zstd −19 or covering-dictionary xz by probe; opaque blocks settled by the two-step rule | `-4` .. `-6` |
-| `small` | plus DaVinci where it wins (in parallel 32 MiB shards, `davinci-p`, on blocks of 64 MiB and up), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
+| `small` | plus DaVinci where it wins (in parallel 8 MiB shards, `davinci-p`, on blocks larger than one shard), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
 | `gpu` | plus hzlz (GPU LZ77) in the probe | never — see the GPU section |
 | `modell` | Model files (GGUF, safetensors, whisper ggml): the weight coder — static models per tensor and rANS, nothing else under it; a file of 256 MiB and up is streamed, never held in memory. Everything else (streamed from 1 GiB): the tensor container, 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
 
@@ -411,6 +449,38 @@ every archive unpacked and compared:
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
 | zstd −19 −−long, MB | 342.2 | 377.8 | 389.4 | 411.4 | 412.0 | 436.6 | 445.1 | 476.3 | 594.1 | 358.3 | 388.0 |
 | hz `modell`, MB | **326.6** | **362.2** | **372.7** | **389.1** | **395.8** | **410.3** | **426.5** | **456.5** | **574.3** | **343.7** | **374.8** |
+
+Thirteen files nobody here made, fetched afterwards, of seven families
+(Qwen 2.5, SmolLM2, TinyLlama, Llama 3.2, DeepSeek R1, Phi-3, Mistral 7B)
+— the coder had seen none of them when it was written. Every archive
+unpacked and compared:
+
+| file | bytes | zstd −19 −−long | xz −9e | hz `modell` | hz saves | against the better of the two | hz packs | hz restores | zstd packs | xz packs |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| `qwen2.5-0.5b-q4_k_m.gguf` | 491 400 032 | 476 500 491 | 477 688 136 | **448 911 718** | 8.65 % | −5.79 % | 14.1 s | 1.74 s | 53 s | 159 s |
+| `qwen2.5-0.5b-bf16.safetensors` | 988 097 824 | 748 323 832 | 693 112 636 | **651 952 977** | 34.02 % | −5.94 % | 8.4 s | 1.94 s | 133 s | 348 s |
+| `smollm2-360m.safetensors` | 723 674 912 | 550 605 803 | 508 586 028 | **476 794 910** | 34.11 % | −6.25 % | 7.0 s | 1.31 s | 91 s | 302 s |
+| `tinyllama-1.1b-Q4_K_M.gguf` | 668 788 096 | 654 781 145 | 656 409 700 | **632 158 956** | 5.48 % | −3.45 % | 8.0 s | 1.66 s | 64 s | 166 s |
+| `tinyllama-1.1b-Q5_0.gguf` | 767 001 984 | 764 481 773 | 764 534 280 | **699 139 926** | 8.85 % | −8.55 % | 11.7 s | 1.67 s | 69 s | 170 s |
+| `llama-3.2-1b-IQ4_XS.gguf` | 743 141 504 | 728 629 228 | 730 852 276 | **707 823 962** | 4.75 % | −2.86 % | 13.2 s | 2.22 s | 65 s | 164 s |
+| `llama-3.2-1b-Q4_K_M.gguf` | 807 694 464 | 789 006 270 | 791 563 212 | **760 636 752** | 5.83 % | −3.60 % | 11.8 s | 1.27 s | 71 s | 166 s |
+| `llama-3.2-1b-Q8_0.gguf` | 1 321 083 008 | 1 262 285 661 | 1 273 763 592 | **1 221 003 253** | 7.58 % | −3.27 % | 21.6 s | 2.59 s | 105 s | 319 s |
+| `deepseek-r1-1.5b-IQ3_M.gguf` | 876 941 408 | 860 503 833 | 860 635 044 | **829 922 732** | 5.36 % | −3.55 % | 11.1 s | 1.95 s | 76 s | 155 s |
+| `deepseek-r1-1.5b-Q6_K.gguf` | 1 464 178 784 | 1 445 834 678 | 1 448 674 368 | **1 387 639 459** | 5.23 % | −4.03 % | 14.3 s | 1.63 s | 104 s | 308 s |
+| `deepseek-r1-1.5b-f16.gguf` | 3 560 416 352 | 2 669 268 955 | 2 491 857 284 | **2 324 034 776** | 34.73 % | −6.73 % | 17.8 s | 6.16 s | 410 s | 1162 s |
+| `phi-3-mini-q4.gguf` | 2 393 231 072 | 2 359 348 565 | 2 363 830 768 | **2 270 853 701** | 5.11 % | −3.75 % | 21.6 s | 3.72 s | 160 s | 476 s |
+| `mistral-7b-Q4_K_M.gguf` | 4 368 439 584 | 4 280 392 322 | 4 288 226 504 | **4 123 125 101** | 5.62 % | −3.67 % | 31.3 s | 4.53 s | 278 s | 835 s |
+| **all thirteen** | 19 174 089 024 | 17 589 962 556 | 17 349 733 828 | **16 533 998 223** | 13.77 % | | | | | |
+
+The quantised files give up 4.8 to 8.9 % where zstd and xz find 0.3 to
+4.5;
+the three unquantised ones (bf16, fp16) give up a third. And one large one,
+`llama-3.3-70b-Q4_K_M.gguf`: 42 520 398 816 bytes to 40 259 789 526
+(5.32 %) in 280 s with 2.4 GiB of memory, unpacked in 412 s with 1.1 GiB
+and compared bit for bit. That unpack is 98 MiB/s where the 4.4 GB
+Mistral file restores at over 900: the file is larger than the machine's
+memory, and what was timed there is the disk taking 42 GB, not the
+decoder.
 
 On the same 64 MiB of fp16, DaVinci needs 148 s to unpack 55 990 203
 bytes; this coder unpacks 55 275 683 in a fifth of a second. Neighbouring
@@ -819,10 +889,11 @@ outside that boundary.
   the answer.
 * **The context mixer is slow** — DaVinci ~0.3 MB/s per stream, hzcm ~1 —
   and only mode `small` uses it.
-  Blocks of 64 MiB and up are coded as `hzcm-p` — independent 32 MiB
-  shards in parallel — which cut enwik8 from 129/132 s (pack/unpack) to
-  49/43 s for +1.9 % size. `--codec hzcm` still forces the single-stream
-  minimum. Shard curve measured in `src/cpp/codec.cpp`.
+  A block larger than one shard is coded as `hzcm-p`, `davinci-p` or
+  `argus-p` — independent 8 MiB shards in parallel (32 MiB before 2.1,
+  which cut enwik8 from 129/132 s pack/unpack to 49/43 s for +1.9 %).
+  `--codec hzcm` still forces the single-stream minimum. The shard curve
+  is in `src/cpp/codec.hpp`.
 * **Memory scales with the whole tree** (~1.4× raw data), and the xz
   dictionary budget depends on free memory at start — measure on an
   unloaded machine. Report §8 holds the full ranked list of fourteen

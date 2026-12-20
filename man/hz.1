@@ -132,15 +132,18 @@ own, and its checksum is computed as it is written.
 Force one codec instead of probing. Exists for measurements, and for
 answering the question the probe answers with a margin.
 .B hzcm
-forces the single-stream minimum; without the flag, blocks of 64 MiB and
-up that choose a context mixer are coded in shards \(em
+forces the single-stream minimum; without the flag, a block larger than
+one shard that chooses a context mixer is coded in shards \(em
 .BR hzcm\-p ,
 .B davinci\-p
 or
 .B argus\-p
-in the register, independent 32 MiB streams packed and unpacked in
-parallel, under two percent larger and three to four times faster in both
-directions.
+in the register, independent 8 MiB streams packed and unpacked in
+parallel.  A context mixer unpacks exactly as slowly as it packs, one bit
+at a time, so the number of shards is the unpack speed; a tree of several
+kinds of file loses under one percent to the cut, one kind of text all
+the way through loses about four.  Archives written before 2.1 have
+32 MiB shards and are read as they are.
 .B argus
 writes DaVinci's bytes wherever it finds no structure, so forcing it on
 unstructured data costs time and nothing else.
@@ -294,6 +297,13 @@ mode
 .B modell
 the decoder takes about a quarter of a second and the rest is the disk
 and the checksum.
+.TP
+.B HZ_SHARD_MIB
+The size, in MiB from 1 to 256, of the shards a context mixer's block is
+cut into when packing; 8 without it. Smaller shards are more streams at
+once and so a faster pack and unpack, and a larger archive: each shard
+starts with a model that knows nothing. The size is written into the
+archive, so unpacking needs no setting.
 .TP
 .B HZ_NO_ARGUS
 Set to anything but 0 and the probe stops asking Argus, so a block that

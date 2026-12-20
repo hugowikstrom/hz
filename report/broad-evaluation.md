@@ -1492,7 +1492,129 @@ hostile model file can still make *packing* slow.
 * *Two real models and a third family.* Qwen3-8B, bge-m3 and three
   whisper files were here; the eleven quantisations are all of bge-m3.
   The formats are covered, the variety of models is not.
+  (Section 4.10 adds thirteen files of seven model families and one
+  of 42 GB.)
 * *Still no ZipNN comparison*, and the clock is still 2 GHz.
+
+### 4.10 Models nobody here chose, one of 42 GB, and hz 2.1: the context mixers get more streams instead of a faster loop
+
+**Thirteen more model files.** Section 4.9 ended on a limit: two models
+and a whisper family had been measured, and eleven quantisations of one
+of them. Thirteen files of seven model families were then fetched — Qwen 2.5,
+SmolLM2, TinyLlama, Llama 3.2, DeepSeek R1, Phi-3 and Mistral 7B, as GGUF
+and safetensors, in six quantisations and two unquantised float types —
+and packed by the weight coder as it stood, nothing tuned to them. Every
+hz archive was unpacked and compared with `cmp`:
+
+| file | bytes | zstd −19 −−long | xz −9e | hz `modell` | hz saves | against the better of the two | hz packs | hz restores | zstd packs | xz packs |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| `qwen2.5-0.5b-q4_k_m.gguf` | 491 400 032 | 476 500 491 | 477 688 136 | **448 911 718** | 8.65 % | −5.79 % | 14.1 s | 1.74 s | 53 s | 159 s |
+| `qwen2.5-0.5b-bf16.safetensors` | 988 097 824 | 748 323 832 | 693 112 636 | **651 952 977** | 34.02 % | −5.94 % | 8.4 s | 1.94 s | 133 s | 348 s |
+| `smollm2-360m.safetensors` | 723 674 912 | 550 605 803 | 508 586 028 | **476 794 910** | 34.11 % | −6.25 % | 7.0 s | 1.31 s | 91 s | 302 s |
+| `tinyllama-1.1b-Q4_K_M.gguf` | 668 788 096 | 654 781 145 | 656 409 700 | **632 158 956** | 5.48 % | −3.45 % | 8.0 s | 1.66 s | 64 s | 166 s |
+| `tinyllama-1.1b-Q5_0.gguf` | 767 001 984 | 764 481 773 | 764 534 280 | **699 139 926** | 8.85 % | −8.55 % | 11.7 s | 1.67 s | 69 s | 170 s |
+| `llama-3.2-1b-IQ4_XS.gguf` | 743 141 504 | 728 629 228 | 730 852 276 | **707 823 962** | 4.75 % | −2.86 % | 13.2 s | 2.22 s | 65 s | 164 s |
+| `llama-3.2-1b-Q4_K_M.gguf` | 807 694 464 | 789 006 270 | 791 563 212 | **760 636 752** | 5.83 % | −3.60 % | 11.8 s | 1.27 s | 71 s | 166 s |
+| `llama-3.2-1b-Q8_0.gguf` | 1 321 083 008 | 1 262 285 661 | 1 273 763 592 | **1 221 003 253** | 7.58 % | −3.27 % | 21.6 s | 2.59 s | 105 s | 319 s |
+| `deepseek-r1-1.5b-IQ3_M.gguf` | 876 941 408 | 860 503 833 | 860 635 044 | **829 922 732** | 5.36 % | −3.55 % | 11.1 s | 1.95 s | 76 s | 155 s |
+| `deepseek-r1-1.5b-Q6_K.gguf` | 1 464 178 784 | 1 445 834 678 | 1 448 674 368 | **1 387 639 459** | 5.23 % | −4.03 % | 14.3 s | 1.63 s | 104 s | 308 s |
+| `deepseek-r1-1.5b-f16.gguf` | 3 560 416 352 | 2 669 268 955 | 2 491 857 284 | **2 324 034 776** | 34.73 % | −6.73 % | 17.8 s | 6.16 s | 410 s | 1162 s |
+| `phi-3-mini-q4.gguf` | 2 393 231 072 | 2 359 348 565 | 2 363 830 768 | **2 270 853 701** | 5.11 % | −3.75 % | 21.6 s | 3.72 s | 160 s | 476 s |
+| `mistral-7b-Q4_K_M.gguf` | 4 368 439 584 | 4 280 392 322 | 4 288 226 504 | **4 123 125 101** | 5.62 % | −3.67 % | 31.3 s | 4.53 s | 278 s | 835 s |
+| **all thirteen** | 19 174 089 024 | 17 589 962 556 | 17 349 733 828 | **16 533 998 223** | 13.77 % | | | | | |
+
+"Restores" is the whole unpack. The weight coder is the smallest on all
+thirteen. On the ten quantised files it removes 4.8 to 8.9 % where the
+better of zstd and xz removes 0.3 to 4.5 %; on the three unquantised ones
+(bf16 and fp16) it removes 34 to 35 % against 30 % for xz, in 7 to 18 s
+where xz takes 5 to 19 minutes. The tensor container (section 4.7), which
+is what `modell` was before the weight coder, lands within 0.2 % of
+zstd on every quantised file, as it did on the first ones: the gain there
+is the weight coder's and nothing else's.
+
+**One file larger than the machine's memory.**
+`llama-3.3-70b-Q4_K_M.gguf`, 42 520 398 816 bytes on a machine with
+28 GiB, 2.1 binary, mode `modell`:
+
+| | bytes | time | peak memory |
+|:--|--:|--:|--:|
+| pack | 40 259 789 526 (−5.32 %) | 280 s | 2.4 GiB |
+| unpack, then `cmp` against the source: identical | 42 520 398 816 | 412 s | 1.1 GiB |
+
+It is one block of 40 550 MiB, streamed both ways. The saving is where
+Mistral 7B's Q4_K_M put it (5.62 %). The unpack is 98 MiB/s
+where the 4.4 GB Mistral file, which fits in the page cache, restores at
+over 900: what the clock measured is this disk accepting 42 GB while the
+machine was 36 GiB into swap, not the decoder. That reading is an
+inference from the smaller files, not a measurement of its own — the
+decoder was not timed apart from the write on this file.
+
+**The speed of the context mixers.** hzcm, DaVinci and Argus decode as
+slowly as they encode, and profiling DaVinci says why nothing local
+helps: 52 % of the time is in the bit step and 39 % in fetching the
+buckets a byte's contexts hash to — a loop that waits on memory. Three
+attempts at the loop itself were measured and none kept: hzcm built with
+`-march=x86-64-v3`, `-march=native` and `-O2` (no difference), every
+bucket of a byte prefetched before the first is used (33–35 s against
+34–36 s on the same input, the streams identical, inside the noise),
+and a lower DaVinci level for the shards (level 3 against 4: 33.9 s
+against 35.0 s). The vendored trees are as they were.
+
+What the machine does have is cores the mixers were not using. A block
+used to be cut into 32 MiB shards only from 64 MiB up, and each shard's
+worker reserves a table sized for its shard, so the memory gate let few
+of them run at once. 2.1 cuts every block larger than one shard into
+8 MiB shards. The cost was measured before the size was chosen:
+
+| shard | wikitext, DaVinci L5 | wikitext, hzcm | four kinds of file, DaVinci / hzcm | x86 binary, hzcm |
+|:--|--:|--:|--:|--:|
+| 16 MiB | +1.77 % | +1.52 % | +0.07 % / +0.11 % | +0.12 % |
+| **8 MiB** | +4.32 % | +3.70 % | −1.44 % / +0.63 % | +0.88 % |
+| 4 MiB | +7.28 % | +6.22 % | −1.26 % / +1.19 % | +1.88 % |
+
+against one stream over the same bytes. One homogeneous text is the worst
+case; where a block holds different kinds of data a boundary mostly
+falls where the statistics change anyway, and DaVinci even gains. The
+probe, which asked hzcm, DaVinci and Argus in turn, now asks all three at
+once; its decisions are unchanged.
+
+Mode `small` end to end, the 2.0 binary against 2.1, machine otherwise
+idle, every archive unpacked and compared with the tree:
+
+| corpus | 2.0 bytes | 2.1 bytes | | 2.0 pack / unpack | 2.1 pack / unpack | pack | unpack |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| enwik8, 100 MB | 20 637 405 | 21 508 503 | +4.22 % | 189.7 s / 141.7 s | 66.3 s / 42.8 s | 2.9× | 3.3× |
+| Silesia, 212 MB | 39 898 459 | 40 068 122 | +0.43 % | 259.3 s / 213.4 s | 138.6 s / 109.9 s | 1.9× | 1.9× |
+| `corpus/kod`, 69 MB | 7 371 979 | 7 529 283 | +2.13 % | 253.0 s / 202.9 s | 81.2 s / 55.4 s | 3.1× | 3.7× |
+
+A 30 MB block of four kinds of file, which 2.0 coded as one stream,
+shows the other side: DaVinci forced on it gives 8 008 620 bytes against
+8 163 519 (−1.9 %) in 45 s each way against 83 and 84, Argus 7 965 495
+against 8 128 997 (−2.0 %) in 61 and 67 s against 92 and 93. Those four
+timings were taken while another measurement was running and are
+indicative only.
+
+*Tried and not kept:* priming every shard with the block's first one or
+two megabytes, so that it does not start from nothing. On wikitext at
+8 MiB the cost fell from +3.70 to +1.81 % (hzcm) and from +4.32 to
++2.15 % (DaVinci); on the x86 binary it rose from +0.88 to +1.89 %, the
+mixed block got worse too, the CPU time went up by a quarter to a half
+and the gate has to admit three times the workers.
+
+*What did not get faster:* modes `fast` and `normal` (30 MB unpack in
+0.10 and 0.53 s; xz's decoder is single-threaded per block and was left
+alone), the weight coder, and a forced single stream. One core of a
+context mixer is exactly as slow as before.
+
+**The format.** The shard size is written in the container, whose magic
+gained a version (`NVCMP2`, `DVZP2`, `AGZP2`): magic, shard count, raw
+length, shard size, the streams' lengths, the streams. The reader refuses
+a shard size outside 64 KiB to 256 MiB and a count that does not follow
+from length and size. Version 1 containers are still read, and the test
+suite writes one with `HZ_SHARD_V1` to prove it; a 2.0 binary does not
+read version 2. The corpus tables of section 3 were measured with 2.0
+and have not been run again — in mode `small` they move as the three
+rows above.
 
 ## 5. Correctness
 
