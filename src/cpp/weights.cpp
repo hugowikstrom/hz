@@ -84,6 +84,7 @@ constexpr u32    WTS_TOT  = 1u << WTS_BITS;
 constexpr u32    WTS_L    = 1u << 16;      // the rANS state lives in [L, L << 16)
 constexpr int    WTS_K    = 64;            // scale classes a top plane may use
 constexpr size_t WTS_PART = 16u << 20;     // bytes per independent part
+constexpr u64    WTS_PART_MAX = (u64)128 << 20;   // the largest a part can come out: see wts_plan and wts_rows
 constexpr int    WTS_Q    = 4;             // classes per step of the exponent
 constexpr int    WTS_R    = 12;            // a row or column strays this far at most
 constexpr double WTS_BAR  = 0.99;          // a context is coded when it saves 1 %
@@ -1607,6 +1608,10 @@ void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearn
         for (size_t B : { p.B, p.B2 }) if (B >= 2 && B <= WTS_LEARN_B) bytes[{ p.type, B }] += p.len;
     for (const auto &kv : bytes) {
         const u32 type = kv.first.first; const size_t B = kv.first.second;
+        // Too few records to learn from: said before the parts are walked,
+        // because a file may claim a million tensor types of one record
+        // each, and a walk per type is then a million walks.
+        if (kv.second / B < 1024) continue;
         auto mine = [&](const WPart &p) { return p.kind == WTS_RECORD && p.type == type && (p.B == B || p.B2 == B); };
         u64 R = 0, most = 0;
         for (const WPart &p : parts) if (mine(p)) { R += p.len / B; most = std::max(most, p.len / B); }
@@ -1702,6 +1707,10 @@ u64 wts_rows(const u8 *d, size_t n, u64 raw_len, std::vector<WRow> &rows) {
         // No part of this coder shrinks its input by more than a few
         // thousand to one; a claim beyond that is an allocation attack.
         if (w.raw > 64 && w.raw / 4096 > w.len + 64 && w.kind != WTS_ZSTD) throw Error("wts: implausible part");
+        // Nor does the packer cut a part larger than one row of 2^24
+        // doubles; the reader allocates by this number, and a streamed
+        // unpack is only bounded if it is.
+        if (w.raw > WTS_PART_MAX) throw Error("wts: implausible part");
         w.off = pos; w.at = at; pos += w.len; at += w.raw;
     }
     if (pos != n || at != raw) throw Error("wts: lengths do not match the container");

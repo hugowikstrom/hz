@@ -1,5 +1,6 @@
 #include "json.hpp"
 #include <cstdlib>
+#include <cstring>
 
 namespace hz {
 namespace {
@@ -66,8 +67,24 @@ struct Reader {
         return out;
     }
 
+    // The reader recurses once per bracket, and what it reads is somebody
+    // else's file: a register, a safetensors header.  Nothing honest nests
+    // sixty-four deep; four hundred thousand brackets ran the stack out.
+    int depth = 0;
+    struct Deeper {
+        int &d;
+        explicit Deeper(int &x) : d(x) { if (++d > 64) throw Error("json: nested too deep"); }
+        ~Deeper() { d--; }
+    };
+    void word(const char *w) {
+        const size_t n = strlen(w);
+        if ((size_t)(end - p) < n || memcmp(p, w, n)) throw Error("json: unknown word");
+        p += n;
+    }
+
     Jptr value() {
         char c = peek();
+        Deeper deeper(depth);
         auto v = std::make_shared<Jvalue>();
         if (c == '{') {
             v->k = Jvalue::K::Obj;
@@ -97,10 +114,10 @@ struct Reader {
         } else if (c == 't' || c == 'f') {
             v->k = Jvalue::K::Bool;
             v->b = (c == 't');
-            p += (c == 't') ? 4 : 5;
+            word(c == 't' ? "true" : "false");
         } else if (c == 'n') {
             v->k = Jvalue::K::Null;
-            p += 4;
+            word("null");
         } else {
             v->k = Jvalue::K::Num;
             char *after = nullptr;

@@ -1057,6 +1057,35 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         }
         if (i < target.size()) built += target[i];
     }
+    // The register is somebody else's bytes, and it says where files go.
+    // A name is taken only if it stays below the target: not absolute, no
+    // ".." in it, and not underneath something the same archive creates as
+    // a link - the three ways an archive writes where nobody asked it to.
+    // And an object is taken only if the block it names is there.
+    {
+        auto below = [](const std::string &p) {          // the empty name is the root itself
+            if (!p.empty() && p[0] == '/') return false;
+            for (size_t a = 0; a <= p.size();) {
+                const size_t b = std::min(p.find('/', a), p.size());
+                if (b - a == 2 && p[a] == '.' && p[a + 1] == '.') return false;
+                a = b + 1;
+            }
+            return true;
+        };
+        if (!reg.flat && (reg.root.empty() || !below(reg.root))) throw Error("the archive names a root outside the target");
+        std::set<std::string> links;
+        for (const Entry &q : reg.entries) {
+            if (!below(q.path)) throw Error(q.path + ": the archive names a path outside the target");
+            if (q.kind == Kind::Link) links.insert(q.path);
+        }
+        if (!links.empty()) for (const Entry &q : reg.entries)
+            for (size_t cut = q.path.find('/'); cut != std::string::npos; cut = q.path.find('/', cut + 1))
+                if (links.count(q.path.substr(0, cut))) throw Error(q.path + ": the archive writes through its own link");
+        for (const Object &ob : reg.objects) {
+            if (ob.blk >= reg.blocks.size() || (!ob.transform.empty() && ob.rblk >= reg.blocks.size()))
+                throw Error("the register names a block that is not there");
+        }
+    }
     std::string root_out = reg.flat ? target : target + "/" + reg.root;
     say(strf("  %zu entries, %zu blocks", reg.entries.size(), reg.blocks.size()));
 
@@ -1170,6 +1199,12 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                                       || (bl.codec == "tsr" && tsr_has_sums(packed, (size_t)bl.clen)))
                                      && !o.sum_whole && !getenv("HZ_SUM_WHOLE");
                 Blake2b sum;
+                // One streamed file at a time.  Each takes every core and
+                // two windows of memory, and the files of an archive are
+                // otherwise written side by side: twenty-four models at
+                // once would be twenty-four times the windows.
+                static std::mutex one_stream;
+                std::lock_guard<std::mutex> turn(one_stream);
                 try {
                     const std::function<void(const u8 *, size_t)> sink = [&](const u8 *d, size_t n) {
                         if (by_part) { write_checked(wf, d, n, s); return; }
@@ -1187,7 +1222,9 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                         for (u64 at = 0; at < bl.clen; at += (u64)64 << 20) sink(packed + at, (size_t)std::min<u64>((u64)64 << 20, bl.clen - at));
                     }
                 } catch (...) { fclose(wf); unlink(s.c_str()); throw; }   // half a model is worse than none
-                close_checked(wf, s, true);
+                // A flush that fails leaves a short file, and when the
+                // parts were checked one by one nothing later would notice.
+                try { close_checked(wf, s, true); } catch (...) { unlink(s.c_str()); throw; }
                 if (!by_part) {
                     u8 h[16]; sum.final(h);
                     if (memcmp(h, ob.hash, reg.hash_len)) { unlink(s.c_str()); throw Error(s + ": content does not match the register"); }
@@ -1196,7 +1233,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                 return;
             }
             const Byte &b = block_data[ob.blk];
-            if (ob.off + ob.len > b.size()) throw Error(s + ": object lies outside its block");
+            if (ob.off > b.size() || ob.len > b.size() - ob.off) throw Error(s + ": object lies outside its block");
             Byte whole;
             const u8 *data = b.data() + ob.off;
             u64 len = ob.len;
@@ -1205,7 +1242,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                 // body sits at (blk, off, len), the rest at
                 // (rblk, roff, rlen).
                 const Byte &rb = block_data[ob.rblk];
-                if (ob.roff + ob.rlen > rb.size()) throw Error(s + ": the rest lies outside its block");
+                if (ob.roff > rb.size() || ob.rlen > rb.size() - ob.roff) throw Error(s + ": the rest lies outside its block");
                 Byte rest(rb.begin() + ob.roff, rb.begin() + ob.roff + ob.rlen);
                 Byte body(b.begin() + ob.off, b.begin() + ob.off + ob.len);
                 whole = (ob.transform == "png") ? png_rebuild(rest, body, ob.recipe)

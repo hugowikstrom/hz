@@ -1002,6 +1002,7 @@ void jsl_decode(const u8 *p, size_t pn, u8 *out, size_t n) {
     }
     if ((size_t)(end - p) < lines) bad();
     const u8 *ids = p; p += lines;
+    if (first[nt] > (size_t)(end - p) / 4) bad();      // a column is four bytes of length at the least
     std::vector<Span> cols(first[nt]);
     for (Span &c : cols) c = span();
     Span whole = span(), tail = span();
@@ -1264,7 +1265,11 @@ void tsr_open(const u8 *d, size_t n, u64 raw_len, TsrPlan &P) {
     const u64 raw = P.raw = u64v(), chunk = P.chunk = u64v(), K = P.K = u64v();
     std::vector<u64> &clen = P.clen, &coff = P.coff; TsrRanks &ranks = P.ranks;
     if (raw_len && raw != raw_len) throw Error("tsr: length disagrees with the register");
-    if (!chunk || K != (raw + chunk - 1) / chunk || K > (n - i) / per)
+    // The chunk size is the writer's choice between two, and the reader
+    // allocates by it: nothing above the larger is believed.  The count is
+    // worked out without adding to `raw`, which a chunk size near 2^64
+    // wrapped to "no chunks at all".
+    if (!chunk || chunk > 4 * (u64)TSR_CHUNK || K != raw / chunk + (raw % chunk != 0) || K > (n - i) / per)
         throw Error("tsr: implausible chunk table");
     clen.resize(K); coff.resize(K);
     for (u64 k = 0; k < K; k++) clen[k] = u64v();

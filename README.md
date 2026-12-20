@@ -835,7 +835,7 @@ outside that boundary.
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 99 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 101 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

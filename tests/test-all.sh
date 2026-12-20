@@ -417,6 +417,44 @@ if ! HZ_ALONE_FROM=100000 "$hz" unpack "$bits/gg-strbad.hz" "$bits/ggsb.ut" -q 2
    && [ ! -e "$bits/ggsb.ut/modgg/m.gguf" ]
 then pass "weights: a damaged archive refused mid-stream leaves no partial file"
 else fail "weights: a damaged streamed archive was accepted or left a partial file"; fi
+# An archive says where its files go, and an archive can be written by
+# anyone.  The register of an honest one is rewritten to name a path above
+# the target and an absolute one; both must be refused with nothing written
+# outside, and the same rewrite to a harmless name must still unpack - or
+# the refusals would prove nothing.
+mkdir -p "$bits/trav/tree/aa" "$bits/trav/out/deep/er"
+python3 - "$bits/trav" "$hz" <<'PY'
+import os, struct, subprocess, sys
+W, hz = sys.argv[1], sys.argv[2]
+open(W + '/tree/aa/bbbbbbb.txt', 'w').write('hello\n' * 50)
+subprocess.run([hz, 'pack', W + '/tree', W + '/a.hz', '--mode', 'fast', '-q'], check=True)
+d = open(W + '/a.hz', 'rb').read(); off, rawlen = struct.unpack('<QQ', d[-16:])
+reg = subprocess.run(['zstd', '-d', '-c'], input=d[off:-16], capture_output=True, check=True).stdout
+for name, new in (('up.hz', b'../../evil.txt'), ('abs.hz', b'/tmp/hz-evil.t'), ('ok.hz', b'aa/ccccccc.txt')):
+    r = reg.replace(b'aa/bbbbbbb.txt', new); assert r != reg
+    z = subprocess.run(['zstd', '-19', '-c'], input=r, capture_output=True, check=True).stdout
+    open(W + '/' + name, 'wb').write(d[:off] + z + struct.pack('<QQ', off, len(r)))
+PY
+rm -f /tmp/hz-evil.t
+if "$hz" unpack "$bits/trav/ok.hz" "$bits/trav/out/deep/er" -q && [ -f "$bits/trav/out/deep/er/tree/aa/ccccccc.txt" ] \
+   && ! "$hz" unpack "$bits/trav/up.hz" "$bits/trav/out/deep/er" -q 2>/dev/null \
+   && ! "$hz" unpack "$bits/trav/abs.hz" "$bits/trav/out/deep/er" -q 2>/dev/null \
+   && [ ! -e "$bits/trav/out/deep/evil.txt" ] && [ ! -e "$bits/trav/out/evil.txt" ] && [ ! -e /tmp/hz-evil.t ]
+then pass "unpack: an archive naming a path above the target or an absolute one is refused, nothing written outside"
+else fail "unpack: an archive wrote, or could have written, outside its target"; fi
+# A safetensors header whose brackets hide from a lexical depth count
+# behind a malformed literal ran the JSON reader's stack out.  The reader
+# now counts for itself; the file is an ordinary file and comes back.
+mkdir -p "$bits/moddeep"
+python3 - "$bits/moddeep/m.safetensors" <<'PY'
+import struct, sys
+h = b'{"a":t"xx,"b":' + b'[' * 400000
+open(sys.argv[1], 'wb').write(struct.pack('<Q', len(h)) + h + bytes(4096))
+PY
+if "$hz" pack "$bits/moddeep" "$bits/deep.hz" --mode modell -q 2>/dev/null \
+   && "$hz" unpack "$bits/deep.hz" "$bits/deep.ut" -q && cmp -s "$bits/moddeep/m.safetensors" "$bits/deep.ut/moddeep/m.safetensors"
+then pass "weights: four hundred thousand brackets in a safetensors header, packed and restored"
+else fail "weights: a deeply nested safetensors header crashed the packer or was not restored"; fi
 # Training data streams too: token ids and JSON lines in the tensor
 # container, and a file nothing shrinks, stored as it is.  The tensor
 # container streams from four times HZ_ALONE_FROM.  The streamed archive
