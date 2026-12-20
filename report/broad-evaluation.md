@@ -1439,7 +1439,7 @@ the reader goes back to the one sum over the file, which is then the
 faster check (5.1 s).
 
 **What a second reader found.** The night's decoders were fuzzed as they
-were written — 3 800 damaged archives over the container kinds, 750
+were written — 3 700 damaged archives over the container kinds, 750
 damaged model headers at pack time: no crash, no hang, no wrong file. An
 independent review of the same code, asked for logic holes that bit
 flips do not find, found no out-of-bounds access in the decoders and
