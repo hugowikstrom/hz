@@ -15,7 +15,7 @@ corpora.**
 *2026-11-16 · Ryzen AI 9 HX 470 (24 threads), 28 GiB RAM, NVMe ·
 source code, measurement data, and this report: <https://github.com/hugowikstrom/hz> ·
 every figure is generated from `results/*.json` and can be reproduced per appendix A ·
-[svensk version](bred-provning.md)*
+last revised 2026-12-20 for hz 2.1 (sections 4.7 to 4.10); the corpus tables of section 3 are those of 2.0*
 
 ## Abstract
 
