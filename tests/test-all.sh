@@ -417,6 +417,68 @@ if ! HZ_ALONE_FROM=100000 "$hz" unpack "$bits/gg-strbad.hz" "$bits/ggsb.ut" -q 2
    && [ ! -e "$bits/ggsb.ut/modgg/m.gguf" ]
 then pass "weights: a damaged archive refused mid-stream leaves no partial file"
 else fail "weights: a damaged streamed archive was accepted or left a partial file"; fi
+# Training data streams too: token ids and JSON lines in the tensor
+# container, and a file nothing shrinks, stored as it is.  The tensor
+# container streams from four times HZ_ALONE_FROM.  The streamed archive
+# must unpack through both readers, and an archive packed in memory must
+# unpack through the streaming one - the container is the same.
+mkdir -p "$bits/modtr"
+cp "$bits/ids.bin" "$bits/rows.jsonl" "$bits/modtr/"
+head -c 300000 /dev/urandom > "$bits/modtr/noise.dat"
+ts=$(stat -c%s "$bits/ids.bin"); js=$(stat -c%s "$bits/rows.jsonl"); from=$(( (ts < js ? ts : js) / 4 ))
+[ "$from" -gt 300000 ] && from=300000
+if HZ_ALONE_FROM=$from "$hz" pack "$bits/modtr" "$bits/tr-str.hz" --mode modell -q \
+   && "$hz" pack "$bits/modtr" "$bits/tr-mem.hz" --mode modell -q \
+   && HZ_ALONE_FROM=$from "$hz" unpack "$bits/tr-str.hz" "$bits/trs.ut" -q && diff -r "$bits/modtr" "$bits/trs.ut/modtr" > /dev/null \
+   && HZ_ALONE_FROM=$from "$hz" unpack "$bits/tr-str.hz" "$bits/trs1.ut" -j 1 -q && diff -r "$bits/modtr" "$bits/trs1.ut/modtr" > /dev/null \
+   && "$hz" unpack "$bits/tr-str.hz" "$bits/trs2.ut" -q && diff -r "$bits/modtr" "$bits/trs2.ut/modtr" > /dev/null \
+   && HZ_ALONE_FROM=$from "$hz" unpack "$bits/tr-mem.hz" "$bits/trm.ut" -q && diff -r "$bits/modtr" "$bits/trm.ut/modtr" > /dev/null \
+   && HZ_ALONE_FROM=$from "$hz" -t "$bits/tr-str.hz" > /dev/null 2>&1 \
+   && [ "$("$hz" list "$bits/tr-str.hz" | grep -c ' tensor ')" -ge 2 ]
+then pass "modell: token ids and JSON lines streamed to and from the archive, both readers agree"
+else fail "modell: training data did not come back through the streaming path"; fi
+# A file nothing shrinks is stored as it is, and a large one is written
+# from its map and read back from the archive's without a copy in between.
+mkdir -p "$bits/modra"
+head -c 400000 /dev/urandom > "$bits/modra/noise.dat"
+python3 - "$bits/modra" <<'PY'
+import sys; open(sys.argv[1] + '/note.txt', 'w').write('a small file beside the large one\n' * 20)
+PY
+if HZ_ALONE_FROM=100000 "$hz" pack "$bits/modra" "$bits/ra-str.hz" --mode modell -q \
+   && "$hz" list "$bits/ra-str.hz" | grep -q ' ra ' \
+   && HZ_ALONE_FROM=100000 "$hz" unpack "$bits/ra-str.hz" "$bits/ras.ut" -q && diff -r "$bits/modra" "$bits/ras.ut/modra" > /dev/null \
+   && "$hz" unpack "$bits/ra-str.hz" "$bits/ras2.ut" -q && diff -r "$bits/modra" "$bits/ras2.ut/modra" > /dev/null \
+   && HZ_ALONE_FROM=100000 "$hz" -t "$bits/ra-str.hz" > /dev/null 2>&1
+then pass "modell: a stored file streamed to and from the archive"
+else fail "modell: the stored file did not come back through the streaming path"; fi
+python3 - "$bits/ra-str.hz" "$bits/ra-strbad.hz" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); d[len(d) // 2] ^= 0x41
+open(sys.argv[2], 'wb').write(d)
+PY
+if ! HZ_ALONE_FROM=100000 "$hz" unpack "$bits/ra-strbad.hz" "$bits/rasb.ut" -q 2>/dev/null \
+   && [ ! -e "$bits/rasb.ut/modra/noise.dat" ]
+then pass "modell: a stored file with one byte changed is refused and not left behind"
+else fail "modell: a damaged stored file was accepted or left behind"; fi
+trbad=0
+for at in 23 47 71; do
+    python3 - "$bits/tr-str.hz" "$bits/tr-strbad.hz" "$at" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); k = int(sys.argv[3]); d[len(d) * k // 100] ^= 0x41
+open(sys.argv[2], 'wb').write(d)
+PY
+    if HZ_ALONE_FROM=$from timeout 60 "$hz" unpack "$bits/tr-strbad.hz" "$bits/trsb$at.ut" -q 2> /dev/null; then
+        diff -r "$bits/modtr" "$bits/trsb$at.ut/modtr" > /dev/null || trbad=$((trbad+1))
+    else
+        # whichever file the damage was in must not be there, wrong
+        for f in ids.bin rows.jsonl noise.dat; do
+            [ -e "$bits/trsb$at.ut/modtr/$f" ] && ! cmp -s "$bits/modtr/$f" "$bits/trsb$at.ut/modtr/$f" && trbad=$((trbad+1))
+        done
+    fi
+done
+if [ $trbad -eq 0 ]
+then pass "modell: three damaged streamed archives refused, no wrong file left behind"
+else fail "modell: $trbad damaged streamed archives were accepted or left a wrong file"; fi
 # Damage anywhere in the archive is an error message: never a crash, never
 # a hang, and never weights that are not the ones that went in.
 bad=0

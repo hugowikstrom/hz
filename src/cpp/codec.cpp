@@ -1139,54 +1139,111 @@ size_t tsr_chunk_size(const u8 *d, size_t n) {
     return (double)z < (double)look * 0.6 ? 4 * TSR_CHUNK : TSR_CHUNK;
 }
 
-Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
-    const size_t CH = tsr_chunk_size(d, n);
-    const u64 need = TSR_PACK_NEED * (CH / TSR_CHUNK);
-    const size_t K = n ? (n + CH - 1) / CH : 0;
-    TsrRanks ranks;
-    if (stride <= 0) tsr_ranks_choose(d, n, ranks);
-    std::vector<Byte> parts(K);
-    shard_parallel(K, threads, [&](size_t i) {
-        const size_t off = i * CH;
-        // zstd -22 keeps its match finder's tables per chunk, and they are
-        // not small: MEASURED, 920 MiB peak packing 256 MiB on one thread
-        // and 3 992 MiB on eight, so about 440 MiB a thread.  Twenty-four
-        // of those is more than this machine has free on an ordinary day,
-        // so the chunks queue at the same gate as the context mixers.  The
-        // decoder needs none of it and is not gated.
-        nvcm_gate.take(need);
-        struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
-        parts[i] = tsr_chunk_pack(d + off, std::min(CH, n - off), stride, &ranks);
-    });
-    // A table no chunk wanted is not shipped.
-    bool used = false;
-    for (const Byte &c : parts) if ((c[0] & TSR_TOK) && c[0] != TSR_JSL) used = true;
-    Byte table;
-    if (used) {
-        Byte t;
-        const u32 cnt = (u32)ranks.by_rank.size();
-        t.push_back((u8)ranks.width);
-        for (int k = 0; k < 4; k++) t.push_back((u8)(cnt >> (8 * k)));
-        for (u32 v : ranks.by_rank)
-            for (int k = 0; k < ranks.width; k++) t.push_back((u8)(v >> (8 * k)));
-        table = zstd_compress("zstd22", t.data(), t.size(), 1);
-    }
+// The rank table as it lies in the container: width, count, the values.
+Byte tsr_table(const TsrRanks &ranks) {
+    Byte t;
+    const u32 cnt = (u32)ranks.by_rank.size();
+    t.push_back((u8)ranks.width);
+    for (int k = 0; k < 4; k++) t.push_back((u8)(cnt >> (8 * k)));
+    for (u32 v : ranks.by_rank)
+        for (int k = 0; k < ranks.width; k++) t.push_back((u8)(v >> (8 * k)));
+    return zstd_compress("zstd22", t.data(), t.size(), 1);
+}
+
+// Everything before the chunks: the header, the chunk lengths, the table.
+Byte tsr_head(u64 n, u64 CH, const std::vector<u64> &lens, const Byte *table) {
     Byte out;
     out.insert(out.end(), TSR_MAGIC, TSR_MAGIC + 5);
     out.push_back(TSR_VER);
     out.push_back(TSR_BE_ZSTD22);
-    out.push_back(used ? TSR_FLAG_RANKS : 0);
+    out.push_back(table ? TSR_FLAG_RANKS : 0);
     auto u64v = [&](u64 v) { for (int i = 0; i < 8; i++) out.push_back((u8)(v >> (8 * i))); };
-    u64v((u64)n);
-    u64v((u64)CH);
-    u64v((u64)K);
-    for (const Byte &c : parts) u64v((u64)c.size());
-    if (used) { u64v((u64)table.size()); out.insert(out.end(), table.begin(), table.end()); }
+    u64v(n);
+    u64v(CH);
+    u64v((u64)lens.size());
+    for (u64 l : lens) u64v(l);
+    if (table) { u64v((u64)table->size()); out.insert(out.end(), table->begin(), table->end()); }
+    return out;
+}
+
+// One chunk, queued at the memory gate.  zstd -22 keeps its match finder's
+// tables per chunk, and they are not small: MEASURED, 920 MiB peak packing
+// 256 MiB on one thread and 3 992 MiB on eight, so about 440 MiB a thread.
+// Twenty-four of those is more than this machine has free on an ordinary
+// day, so the chunks queue at the same gate as the context mixers.  The
+// decoder needs none of it and is not gated.
+Byte tsr_chunk_gated(const u8 *d, size_t n, size_t CH, size_t i, int stride, const TsrRanks &ranks) {
+    const u64 need = TSR_PACK_NEED * (CH / TSR_CHUNK);
+    const size_t off = i * CH;
+    nvcm_gate.take(need);
+    struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
+    return tsr_chunk_pack(d + off, std::min(CH, n - off), stride, &ranks);
+}
+
+Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
+    const size_t CH = tsr_chunk_size(d, n);
+    const size_t K = n ? (n + CH - 1) / CH : 0;
+    TsrRanks ranks;
+    if (stride <= 0) tsr_ranks_choose(d, n, ranks);
+    std::vector<Byte> parts(K);
+    shard_parallel(K, threads, [&](size_t i) { parts[i] = tsr_chunk_gated(d, n, CH, i, stride, ranks); });
+    // A table no chunk wanted is not shipped.
+    bool used = false;
+    for (const Byte &c : parts) if ((c[0] & TSR_TOK) && c[0] != TSR_JSL) used = true;
+    Byte table;
+    if (used) table = tsr_table(ranks);
+    std::vector<u64> lens(K);
+    for (size_t i = 0; i < K; i++) lens[i] = parts[i].size();
+    Byte out = tsr_head((u64)n, (u64)CH, lens, used ? &table : nullptr);
     for (Byte &c : parts) { out.insert(out.end(), c.begin(), c.end()); Byte().swap(c); }
     return out;
 }
 
-Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
+// The same container written a window of chunks at a time: for a block that
+// is a map of a file larger than memory.  The head is written blank, the
+// chunks behind it as they are packed, and the head again once their
+// lengths are known.  One difference from tsr_compress: whether any chunk
+// uses the rank table is known only after the last, and the table lies in
+// front of the first - so when a table was chosen it is shipped, used or
+// not.  The decoder cannot tell the two writers apart.
+u64 tsr_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::string &what) {
+    const size_t CH = tsr_chunk_size(d, n);
+    const size_t K = n ? (n + CH - 1) / CH : 0;
+    TsrRanks ranks;
+    tsr_ranks_choose(d, n, ranks);
+    Byte table; if (ranks.width) table = tsr_table(ranks);
+    std::vector<u64> lens(K, 0);
+    const Byte blank = tsr_head((u64)n, (u64)CH, lens, ranks.width ? &table : nullptr);
+    const off_t start = ftello(out);
+    if (start < 0) throw Error(what + ": cannot seek");
+    write_checked(out, blank.data(), blank.size(), what);
+    u64 total = blank.size();
+    // The window: what the free memory carries of packed chunks and their
+    // packers' tables together, a chunk per thread at most.
+    const int want = threads > 0 ? threads : (int)std::max(1u, std::thread::hardware_concurrency());
+    const size_t win = (size_t)std::max<u64>(1, std::min<u64>((u64)want,
+        free_memory() / 2 / (TSR_PACK_NEED * (CH / TSR_CHUNK) + 2 * (u64)CH)));
+    for (size_t base = 0; base < K; base += win) {
+        const size_t cnt = std::min(win, K - base);
+        std::vector<Byte> parts(cnt);
+        shard_parallel(cnt, threads, [&](size_t i) { parts[i] = tsr_chunk_gated(d, n, CH, base + i, 0, ranks); });
+        for (size_t i = 0; i < cnt; i++) {
+            write_checked(out, parts[i].data(), parts[i].size(), what);
+            lens[base + i] = parts[i].size(); total += parts[i].size();
+        }
+    }
+    const Byte head = tsr_head((u64)n, (u64)CH, lens, ranks.width ? &table : nullptr);
+    if (fseeko(out, start, SEEK_SET) != 0) throw Error(what + ": cannot seek");
+    write_checked(out, head.data(), head.size(), what);
+    if (fseeko(out, 0, SEEK_END) != 0) throw Error(what + ": cannot seek");
+    return total;
+}
+
+// The container's head, read and checked: where every chunk lies and what
+// it unpacks to, before a byte of any chunk is believed.
+struct TsrPlan { u64 raw = 0, chunk = 0, K = 0; std::vector<u64> clen, coff; TsrRanks ranks; };
+
+void tsr_open(const u8 *d, size_t n, u64 raw_len, TsrPlan &P) {
     if (n < TSR_HDR || memcmp(d, TSR_MAGIC, 5))
         throw Error("tsr: broken container");
     if (d[5] != TSR_VER) throw Error("tsr: unknown container version");
@@ -1194,13 +1251,13 @@ Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
     if (d[7] & ~TSR_FLAG_RANKS) throw Error("tsr: unknown container flags");
     size_t i = 8;
     auto u64v = [&]() { u64 v = 0; for (int k = 0; k < 8; k++) v |= (u64)d[i + k] << (8 * k); i += 8; return v; };
-    const u64 raw = u64v(), chunk = u64v(), K = u64v();
+    const u64 raw = P.raw = u64v(), chunk = P.chunk = u64v(), K = P.K = u64v();
+    std::vector<u64> &clen = P.clen, &coff = P.coff; TsrRanks &ranks = P.ranks;
     if (raw_len && raw != raw_len) throw Error("tsr: length disagrees with the register");
     if (!chunk || K != (raw + chunk - 1) / chunk || K > (n - i) / 8)
         throw Error("tsr: implausible chunk table");
-    std::vector<u64> clen(K), coff(K);
+    clen.resize(K); coff.resize(K);
     for (u64 k = 0; k < K; k++) clen[k] = u64v();
-    TsrRanks ranks;
     if (d[7] & TSR_FLAG_RANKS) {
         if (n - i < 8) throw Error("tsr: the rank table is cut short");
         const u64 tl = u64v();
@@ -1227,16 +1284,20 @@ Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
         coff[k] = pos; pos += clen[k];
     }
     if (pos != n) throw Error("tsr: lengths do not match the container");
-    Byte out(raw);
-    shard_parallel(K, threads, [&](size_t k) {
-        const u64 roff = k * chunk, rlen = std::min<u64>(chunk, raw - roff);
+}
+
+// Chunk k of an opened container into `to`, which has room for its raw length.
+void tsr_chunk_unpack(const u8 *d, const TsrPlan &P, size_t k, u8 *to) {
+    const std::vector<u64> &clen = P.clen, &coff = P.coff; const TsrRanks &ranks = P.ranks;
+    const u64 rlen = std::min<u64>(P.chunk, P.raw - k * P.chunk);
+    {
         const u8 mode = d[coff[k]];
         if (mode & TSR_TOK) {
             const int w = mode & ~TSR_TOK;
             if (!ranks.width || w != ranks.width) throw Error("tsr: a chunk asks for a rank table that is not there");
             // A rank is at most five bytes, so the packed chunk has a ceiling.
             Byte e = zstd_decompress(d + coff[k] + 1, clen[k] - 1, (rlen / w) * 5 + rlen % w + 1);
-            tsr_rank_decode(e.data(), e.size(), ranks, out.data() + roff, rlen);
+            tsr_rank_decode(e.data(), e.size(), ranks, to, rlen);
             return;
         }
         if (mode == TSR_JSL) {
@@ -1248,17 +1309,53 @@ Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
                 claim < 20 || claim > rlen * 2 + (1u << 20))
                 throw Error("tsr: implausible JSON-lines chunk");
             Byte e = zstd_decompress(d + coff[k] + 1, clen[k] - 1, claim);
-            jsl_decode(e.data(), e.size(), out.data() + roff, rlen);
+            jsl_decode(e.data(), e.size(), to, rlen);
             return;
         }
         const int stride = mode;
         if (stride < 1 || stride > 8) throw Error("tsr: implausible element width");
         Byte planes = zstd_decompress(d + coff[k] + 1, clen[k] - 1, rlen);
         if (planes.size() != rlen) throw Error("tsr: chunk has the wrong length");
-        if (stride == 1) memcpy(out.data() + roff, planes.data(), rlen);
-        else tsr_join(planes.data(), rlen, stride, out.data() + roff);
-    });
+        if (stride == 1) memcpy(to, planes.data(), rlen);
+        else tsr_join(planes.data(), rlen, stride, to);
+    }
+}
+
+Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
+    TsrPlan P; tsr_open(d, n, raw_len, P);
+    Byte out(P.raw);
+    shard_parallel(P.K, threads, [&](size_t k) { tsr_chunk_unpack(d, P, k, out.data() + k * P.chunk); });
     return out;
+}
+
+// Unpacking a window of chunks at a time and handing the bytes on in order,
+// as wts_decompress_to does and for the same reason.  A window is 256 MiB
+// of chunks at most, a chunk per thread at most; there are two, one being
+// decoded while the other is written.  Larger windows buy nothing: the
+// file's checksum is one thread at 2 s/GiB and the decoder waits for it.
+// MEASURED on 2.2 GB of token ids: 5.2 s with 512 MiB windows and 1.7 GiB
+// of memory, the same time with half of each.
+void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
+                       const std::function<void(const u8 *, size_t)> &sink) {
+    TsrPlan P; tsr_open(d, n, raw_len, P);
+    const int want = threads > 0 ? threads : (int)std::max(1u, std::thread::hardware_concurrency());
+    const size_t win = (size_t)std::max<u64>(1, std::min<u64>((u64)want, ((u64)256 << 20) / P.chunk));
+    Byte buf[2]; std::thread out; std::exception_ptr failed; int turn = 0;
+    auto settle = [&] { if (out.joinable()) out.join(); if (failed) std::rethrow_exception(failed); };
+    try {
+        for (u64 base = 0; base < P.K; base += win, turn ^= 1) {
+            const size_t cnt = (size_t)std::min<u64>(win, P.K - base);
+            const u64 from = base * P.chunk, upto = std::min<u64>(P.raw, (base + cnt) * P.chunk);
+            Byte &b = buf[turn];
+            b.resize((size_t)(upto - from));
+            shard_parallel(cnt, threads, [&](size_t i) { tsr_chunk_unpack(d, P, (size_t)base + i, b.data() + i * P.chunk); });
+            settle();
+            out = std::thread([&sink, &failed, &b] {
+                try { sink(b.data(), b.size()); } catch (...) { failed = std::current_exception(); }
+            });
+        }
+        settle();
+    } catch (...) { if (out.joinable()) out.join(); throw; }
 }
 
 Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,

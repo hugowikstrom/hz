@@ -804,8 +804,22 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         if (o.portable && cod != "ra" && cod.rfind("xz9e", 0) != 0)
             cod = xz_variant(b.data(), b.size());
         // A mapped block for the weight coder is not packed here but while
-        // the archive is written, part by part: see step 6.
-        if (b.map.p && cod == "wts") { b.b.codec = cod; streamed[k] = 1; return; }
+        // the archive is written, part by part: see step 6.  The same goes
+        // for the tensor container, whose chunks are as independent - a
+        // training corpus is as likely to outgrow memory as a model is -
+        // and for a block that is stored as it is, which needs no memory
+        // at all once nobody copies it.
+        //
+        // Streamed blocks are packed one after another, each on all the
+        // cores it has work for - and the tensor container's chunks are
+        // large, so a file of a few hundred megabytes is two or three of
+        // them.  MEASURED: six such files streamed took 301 s where packed
+        // side by side in memory they took 157.  So the tensor container
+        // streams from four times the size at which a file becomes a block
+        // of its own (1 GiB), where the file itself keeps the cores busy
+        // and holding it twice starts to matter.
+        if (b.map.p && (cod == "wts" || cod == "ra" || (cod == "tsr" && b.size() >= 4 * alone_from())))
+            { b.b.codec = cod; streamed[k] = 1; return; }
         // nvcm is single-threaded per stream, which made it the whole price
         // of mode `small` on text in both directions. Blocks holding at
         // least two shards are upgraded to nvcm-p: the same model in
@@ -958,7 +972,14 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     for (size_t k = 0; k < blocks.size(); k++) {
         blocks[k].b.off = pos;
         if (streamed[k]) {
-            blocks[k].b.clen = wts_compress_to(blocks[k].data(), blocks[k].size(), wts_pack_threads(jobs), out, archive);
+            const u8 *d = blocks[k].data(); const size_t n = blocks[k].size();
+            const std::string &c = blocks[k].b.codec;
+            if (c == "wts") blocks[k].b.clen = wts_compress_to(d, n, wts_pack_threads(jobs), out, archive);
+            else if (c == "tsr") blocks[k].b.clen = tsr_compress_to(d, n, jobs, out, archive);
+            else {                                         // "ra": the file itself, a piece at a time
+                for (size_t at = 0; at < n; at += (size_t)64 << 20) write_checked(out, d + at, std::min<size_t>((size_t)64 << 20, n - at), archive);
+                blocks[k].b.clen = n;
+            }
             blocks[k].map = Mapped();
             pos += blocks[k].b.clen;
             continue;
@@ -1059,7 +1080,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
             if (!ob.transform.empty() && ob.rblk < reg.blocks.size()) users[ob.rblk] += 2;
         }
         for (size_t i = 0; i < reg.blocks.size(); i++)
-            streamed[i] = reg.blocks[i].codec == "wts" && reg.blocks[i].raw_len >= alone_from() && users[i] == 1 && whole[i];
+            streamed[i] = (reg.blocks[i].codec == "wts" || reg.blocks[i].codec == "tsr" || reg.blocks[i].codec == "ra")
+                          && reg.blocks[i].raw_len >= alone_from() && users[i] == 1 && whole[i];
     }
     Mapped mapped_archive;
     if (std::find(streamed.begin(), streamed.end(), (char)1) != streamed.end()) {
@@ -1140,12 +1162,14 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                 // it is the slowest thing in the unpack (weights.cpp has
                 // the measurement).  HZ_SUM_WHOLE=1 computes it anyway,
                 // and so does `hz -t`, whose business is the register.
-                const bool by_part = wts_has_sums(mapped_archive.p + bl.off, (size_t)bl.clen)
+                // The tensor container and a stored block have no sums of
+                // their own, and the whole file is summed as it is written.
+                const u8 *packed = mapped_archive.p + bl.off;
+                const bool by_part = bl.codec == "wts" && wts_has_sums(packed, (size_t)bl.clen)
                                      && !o.sum_whole && !getenv("HZ_SUM_WHOLE");
                 Blake2b sum;
                 try {
-                    wts_decompress_to(mapped_archive.p + bl.off, (size_t)bl.clen, bl.raw_len, jobs, by_part,
-                                      [&](const u8 *d, size_t n) {
+                    const std::function<void(const u8 *, size_t)> sink = [&](const u8 *d, size_t n) {
                         if (by_part) { write_checked(wf, d, n, s); return; }
                         // Writing and summing wait on different things, as
                         // below: side by side.
@@ -1153,7 +1177,13 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                         try { write_checked(wf, d, n, s); }
                         catch (...) { hasher.join(); throw; }
                         hasher.join();
-                    });
+                    };
+                    if (bl.codec == "wts") wts_decompress_to(packed, (size_t)bl.clen, bl.raw_len, jobs, by_part, sink);
+                    else if (bl.codec == "tsr") tsr_decompress_to(packed, (size_t)bl.clen, bl.raw_len, jobs, sink);
+                    else {
+                        if (bl.clen != bl.raw_len) throw Error(s + ": a stored block of the wrong length");
+                        for (u64 at = 0; at < bl.clen; at += (u64)64 << 20) sink(packed + at, (size_t)std::min<u64>((u64)64 << 20, bl.clen - at));
+                    }
                 } catch (...) { fclose(wf); unlink(s.c_str()); throw; }   // half a model is worse than none
                 close_checked(wf, s, true);
                 if (!by_part) {
