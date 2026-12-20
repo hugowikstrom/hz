@@ -1566,9 +1566,14 @@ u64 wts_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::st
     const Byte blank(WTS_HDR + np * WTS_ROW);
     write_checked(out, blank.data(), blank.size(), what);
     u64 total = blank.size();
-    const size_t win = (size_t)std::max(1, threads);
-    for (size_t base = 0; base < np; base += win) {
-        const size_t cnt = std::min(win, np - base);
+    // A window is as many parts as come to a full part for every thread,
+    // not a part for every thread: a file of many small tensors (whisper's
+    // have a bias between every two matrices) would otherwise give most
+    // threads nothing to do.  The memory held is the same at most.
+    const u64 room = (u64)std::max(1, threads) * WTS_PART;
+    for (size_t base = 0, cnt; base < np; base += cnt) {
+        u64 held = 0;
+        for (cnt = 0; base + cnt < np && (!cnt || held + parts[base + cnt].len <= room); cnt++) held += parts[base + cnt].len;
         std::vector<Byte> packed(cnt);
         wts_parallel(cnt, threads, [&](size_t i) {
             packed[i] = wts_part_pack(d, parts[base + i], kinds[base + i]);
@@ -1606,15 +1611,17 @@ void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool che
     // summed, which waits on the disk - the next is already being decoded
     // into the other.  The sink still sees the bytes in order, one call at
     // a time.
-    const size_t win = (size_t)std::max(1, threads);
+    // A window is measured in bytes, as when packing: see wts_compress_to.
+    const u64 room = (u64)std::max(1, threads) * WTS_PART;
     Byte buf[2]; std::thread out; std::exception_ptr failed; int turn = 0;
     // HZ_TIMING=1: how long the windows took to decode and to hand on.
     const bool timing = getenv("HZ_TIMING") != nullptr; double t_dec = 0, t_out = 0;
     auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     auto settle = [&] { if (out.joinable()) out.join(); if (failed) std::rethrow_exception(failed); };
     try {
-        for (size_t base = 0; base < rows.size(); base += win, turn ^= 1) {
-            const size_t cnt = std::min(win, rows.size() - base);
+        for (size_t base = 0, cnt; base < rows.size(); base += cnt, turn ^= 1) {
+            u64 held = 0;
+            for (cnt = 0; base + cnt < rows.size() && (!cnt || held + rows[base + cnt].raw <= room); cnt++) held += rows[base + cnt].raw;
             const u64 from = rows[base].at, upto = rows[base + cnt - 1].at + rows[base + cnt - 1].raw;
             Byte &b = buf[turn];
             b.resize((size_t)(upto - from));

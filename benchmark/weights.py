@@ -3,10 +3,12 @@
 """Whole model files through the weight coder, against the tensor container,
 zstd and xz on the same file.
 
-    python3 benchmark/weights.py FILE.gguf[:MiB] ... [--hz-only]
+    python3 benchmark/weights.py FILE[:MiB] ... [--hz-only]
 
-A file given as PATH:N is measured on its first N MiB (the coder accepts a
-GGUF cut short; a 6 GB model does not fit in this machine's memory twice).
+FILE is a GGUF, safetensors or whisper ggml file.  One given as PATH:N is
+measured on its first N MiB (the coder accepts a file cut short), which is
+how a model was measured before the coder could stream one larger than
+memory; the rows are kept for comparison.
 Writes results/weights.json.  Every hz row is unpacked and compared bit for
 bit; `avkodsek` is the decoder alone (HZ_TIMING), `uppacksek` the whole
 unpack with write and checksum - which zstd and xz, decoding to /dev/null,
@@ -30,7 +32,8 @@ def hz_row(name, tree, src, flags):
     tp, _ = timed([str(HZ), 'pack', str(tree), str(arc), '-q', *flags])
     tu, log = timed([str(HZ), 'unpack', str(arc), str(out), '-q'], env=dict(os.environ, HZ_TIMING='1'))
     same = subprocess.run(['cmp', '-s', str(out / tree.name / src.name), str(src)]).returncode == 0
-    dec = re.search(r'timing decode\s+([\d.]+)', log)
+    # a file of 256 MiB and up is streamed, and has a line of its own
+    dec = re.search(r'timing stream\s+decode\s+([\d.]+)', log) or re.search(r'timing decode\s+([\d.]+)', log)
     row = {'packare': name, 'byte': arc.stat().st_size, 'packsek': round(tp, 1), 'uppacksek': round(tu, 2),
            'avkodsek': float(dec.group(1)) if dec else None, 'identisk': same}
     shutil.rmtree(out, ignore_errors=True); arc.unlink()
@@ -51,7 +54,7 @@ def main():
     result = []
     old = {}
     if '--hz-only' in sys.argv:
-        for f in json.loads((ROOT / 'results' / 'weights.json').read_text()): old[f['fil']] = f['rader'][2:]
+        for f in json.loads((ROOT / 'results' / 'weights.json').read_text()): old[f['fil']] = f['rader']
     for spec in args:
         path, _, mib = spec.partition(':')
         shutil.rmtree(WORK, ignore_errors=True); tree = WORK / 't'; tree.mkdir(parents=True)
@@ -62,9 +65,11 @@ def main():
             try: os.link(path, src)
             except OSError: shutil.copy(path, src)
         label = pathlib.Path(path).name + (' (första %s MiB)' % mib if mib else '')
-        rows = [hz_row('hz modell (viktkodaren)', tree, src, ['--mode', 'modell']),
-                hz_row('hz tensorbehållaren', tree, src, ['--codec', 'tensor'])]
-        rows += old[label] if label in old else [
+        rows = [hz_row('hz modell (viktkodaren)', tree, src, ['--mode', 'modell'])]
+        # The tensor container holds a file in memory twice over; only the
+        # weight coder streams.  Past 2 GiB the row is left out, not risked.
+        if src.stat().st_size < (2 << 30): rows.append(hz_row('hz tensorbehållaren', tree, src, ['--codec', 'tensor']))
+        rows += [r for r in old[label] if not r['packare'].startswith('hz ')] if label in old else [
                 tool_row('zstd -19 --long', ['zstd', '-q', '-19', '--long=27', '-T0', '-c'], ['zstd', '-q', '-d', '--long=27', '-c'], src),
                 tool_row('xz -9e', ['xz', '-9e', '-T0', '-c'], ['xz', '-d', '-T0', '-c'], src)]
         result.append({'fil': label,

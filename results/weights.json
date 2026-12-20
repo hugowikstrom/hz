@@ -5,18 +5,18 @@
   "rader": [
    {
     "packare": "hz modell (viktkodaren)",
-    "byte": 945443849,
-    "packsek": 12.6,
-    "uppacksek": 3.87,
-    "avkodsek": 0.816,
+    "byte": 945450585,
+    "packsek": 8.3,
+    "uppacksek": 1.84,
+    "avkodsek": 0.673,
     "identisk": true
    },
    {
     "packare": "hz tensorbehållaren",
     "byte": 968128658,
-    "packsek": 64.3,
-    "uppacksek": 3.75,
-    "avkodsek": 0.953,
+    "packsek": 63.5,
+    "uppacksek": 3.89,
+    "avkodsek": 0.975,
     "identisk": true
    },
    {
@@ -43,18 +43,18 @@
   "rader": [
    {
     "packare": "hz modell (viktkodaren)",
-    "byte": 1023204913,
-    "packsek": 9.3,
-    "uppacksek": 3.75,
-    "avkodsek": 1.173,
+    "byte": 1015576472,
+    "packsek": 9.5,
+    "uppacksek": 2.08,
+    "avkodsek": 0.624,
     "identisk": true
    },
    {
     "packare": "hz tensorbehållaren",
-    "byte": 1059549030,
-    "packsek": 37.1,
-    "uppacksek": 3.31,
-    "avkodsek": 0.702,
+    "byte": 1059549031,
+    "packsek": 34.2,
+    "uppacksek": 3.17,
+    "avkodsek": 0.637,
     "identisk": true
    },
    {
@@ -70,6 +70,180 @@
     "byte": 1061840688,
     "packsek": 187.2,
     "uppacksek": 2.76,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "Qwen3-8B-Q5_K_M.gguf",
+  "rabyte": 5851112224,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 5560743140,
+    "packsek": 34.3,
+    "uppacksek": 5.78,
+    "avkodsek": 4.7,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 5802211981,
+    "packsek": 349.6,
+    "uppacksek": 5.89,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 5797801120,
+    "packsek": 926.1,
+    "uppacksek": 9.0,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "bge-m3-fp16.safetensors",
+  "rabyte": 1150865696,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 943714224,
+    "packsek": 5.3,
+    "uppacksek": 1.33,
+    "avkodsek": 0.686,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 966188670,
+    "packsek": 65.0,
+    "uppacksek": 3.75,
+    "avkodsek": 0.994,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 1040650679,
+    "packsek": 98.0,
+    "uppacksek": 2.51,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 1012394740,
+    "packsek": 264.4,
+    "uppacksek": 11.86,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "ggml-large-v3-turbo-q5_0.bin",
+  "rabyte": 574041195,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 509746549,
+    "packsek": 6.9,
+    "uppacksek": 0.7,
+    "avkodsek": 0.32,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 516567571,
+    "packsek": 23.7,
+    "uppacksek": 1.77,
+    "avkodsek": 0.38,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 517857476,
+    "packsek": 54.4,
+    "uppacksek": 0.56,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 512948932,
+    "packsek": 150.0,
+    "uppacksek": 5.6,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "ggml-kb-whisper-large-q5_0.bin",
+  "rabyte": 1081140203,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 1003268359,
+    "packsek": 10.9,
+    "uppacksek": 1.26,
+    "avkodsek": 0.526,
+    "identisk": true
+   },
+   {
+    "packare": "hz tensorbehållaren",
+    "byte": 1032133309,
+    "packsek": 39.4,
+    "uppacksek": 3.31,
+    "avkodsek": 0.703,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 1033015821,
+    "packsek": 90.7,
+    "uppacksek": 0.78,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 1026889340,
+    "packsek": 198.1,
+    "uppacksek": 6.52,
+    "avkodsek": null,
+    "identisk": true
+   }
+  ]
+ },
+ {
+  "fil": "ggml-large-v3.bin",
+  "rabyte": 3095033483,
+  "rader": [
+   {
+    "packare": "hz modell (viktkodaren)",
+    "byte": 2587936036,
+    "packsek": 14.0,
+    "uppacksek": 2.5,
+    "avkodsek": 1.971,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 2833367480,
+    "packsek": 209.1,
+    "uppacksek": 6.64,
+    "avkodsek": null,
+    "identisk": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 2743824260,
+    "packsek": 534.0,
+    "uppacksek": 14.41,
     "avkodsek": null,
     "identisk": true
    }
