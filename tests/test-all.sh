@@ -371,6 +371,14 @@ else fail "weights: the ggml file was not taken or did not come back"; fi
 if [ "$mw" -lt $((mn * 97 / 100)) ]
 then pass "weights: blocks that repeat are said to, at least 3 % smaller ($mw < $mn)"
 else fail "weights: listing the repeats did not pay ($mw vs $mn)"; fi
+# A Q5_0 nibble byte holds the low halves of two quants whose high bits lie
+# in two other bytes.  The learner has to find both: with second sources
+# switched off the same file must be larger, and both archives come back.
+HZ_NO_PAIRS=1 "$hz" pack "$bits/modgm" "$bits/gm-np.hz" --mode modell -q
+mp=$(stat -c%s "$bits/gm-np.hz")
+if [ "$mw" -lt $((mp * 99 / 100)) ] && "$hz" unpack "$bits/gm-np.hz" "$bits/gmp.ut" -q && cmp -s "$bits/modgm/w.bin" "$bits/gmp.ut/modgm/w.bin"
+then pass "weights: a byte that leans on two others is given both, at least 1 % smaller ($mw < $mp)"
+else fail "weights: the second source did not pay or did not come back ($mw vs $mp)"; fi
 head -c 200001 "$bits/modgm/w.bin" > "$bits/modgmbad/cut.bin"
 python3 - "$bits/modgm/w.bin" "$bits/modgmbad/type.bin" <<'PY'
 import sys

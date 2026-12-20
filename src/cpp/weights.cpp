@@ -89,7 +89,7 @@ constexpr int    WTS_R    = 12;            // a row or column strays this far at
 constexpr double WTS_BAR  = 0.99;          // a context is coded when it saves 1 %
 constexpr int    WTS_CLASSES = 32;         // tables a record's places may share out
 constexpr u8     WTS_VER  = 2;             // 2: every part carries the sum of its bytes
-constexpr u8     WTS_RAW = 0, WTS_ZSTD = 1, WTS_FLOAT = 2, WTS_RECORD = 4, WTS_REPEAT = 5;   // 3: retired, see wts_record_pack
+constexpr u8     WTS_RAW = 0, WTS_ZSTD = 1, WTS_FLOAT = 2, WTS_RECORD = 4, WTS_REPEAT = 5, WTS_RECORD2 = 6;   // 3: retired, see wts_record_pack
 constexpr u16    WTS_NOSRC = 0xFFFF;
 const char WTS_MAGIC[5] = {'W','T','S','P','1'};
 constexpr size_t WTS_HDR = 5 + 3 + 8 + 4;  // magic, version, 0, 0, raw length, part count
@@ -506,8 +506,10 @@ void wts_float_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
 // that byte into a small number.  A place with a source is coded in a
 // second plane, after the places without one, with context
 //     cls[place] + fold[fd[place]][record[src[place]]].
+// A place may have a second source (src2, fd2), whose fold is added to the
+// first's: the folds are made so that the sum numbers the pairs.
 struct WtsLayout {
-    std::vector<u16> src; Byte fd, base; std::vector<Byte> folds; int nctx = 0;
+    std::vector<u16> src, src2; Byte fd, fd2, base; std::vector<Byte> folds; int nctx = 0;
     bool any() const { return !folds.empty(); }
 };
 
@@ -591,6 +593,12 @@ inline int wts_pext(int v, int mask) {
     for (int b = 0; b < 8; b++) if (mask >> b & 1) { o |= (v >> b & 1) << k; k++; }
     return o;
 }
+// The other way: the low bits of v laid out where the mask has bits.
+inline int wts_pdep(int v, int mask) {
+    int o = 0, k = 0;
+    for (int b = 0; b < 8; b++) if (mask >> b & 1) { o |= (v >> k & 1) << b; k++; }
+    return o;
+}
 
 // Bytes it costs to code one place under a mask of its source: a table and
 // its entropy per class.  J is the 256 x 256 joint count, source value first.
@@ -615,12 +623,16 @@ double wts_mask_cost(const u16 *J, int mask) {
     return c;
 }
 
-struct WtsEdge { size_t p, s; int mask; double gain; double rank = 0; };
+// gain1 is what the first source saves alone, plain what the place costs with none
+struct WtsEdge { size_t p, s; int mask; double gain; double rank = 0; size_t s2 = 0; int mask2 = 0; double gain1 = 0, plain = 0; };
 
-WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads) {
-    WtsLayout L;
-    if (B < 2 || B > WTS_LEARN_B || N < 1024) return L;
-    std::vector<WtsEdge> best(B, WtsEdge{ 0, 0, 0, 0, 0 });
+// The first half is steps 1 to 3, a place at a time; the second makes a
+// layout of what they found, and is run twice - once with the second
+// sources and once without, see wts_model_pack.
+std::vector<WtsEdge> wts_learn_edges(const u8 *col, size_t N, size_t B, int threads) {
+    std::vector<WtsEdge> best(B);
+    for (WtsEdge &e : best) e = WtsEdge{ 0, 0, 0, 0, 0 };
+    if (B < 2 || B > WTS_LEARN_B || N < 1024) return best;
     wts_parallel(B, threads, [&](size_t p) {
         const u8 *cp = col + p * N;
         u64 hp[256] = {0}; for (size_t i = 0; i < N; i++) hp[cp[i]]++;
@@ -679,25 +691,95 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
             }
             if (mask && plain - cost > e.gain) e = { p, c.s, mask, plain - cost, 0 };
         }
+        // A second source.  Some formats keep what one byte depends on in
+        // two others - Q5_0 packs two quants' low halves into a byte and
+        // their high bits into two different bytes of a bit field - and one
+        // source then explains half of the byte.  The bits of the first
+        // stay as they were found; bits of another candidate are added the
+        // same way, one at a time, to WTS_MBITS in all.
+        // MEASURED on four tensors of whisper large-v3-turbo Q5_0: the
+        // nibble bytes alone 100 %, with one high bit 92.2-96.7 %, with
+        // both 85.5-93.5 %.
+        const int b1 = __builtin_popcount((unsigned)e.mask);
+        e.gain1 = e.gain; e.plain = plain;
+        if (e.mask && b1 < WTS_MBITS) {
+            const u8 *c1 = col + e.s * N;
+            std::vector<u16> K((size_t)1 << (b1 + 16));       // [class by the first][second's byte][symbol]
+            std::vector<u64> h(16 * 256);
+            const double single = plain - e.gain;
+            for (const Cand &c : top) {
+                if (c.mi <= 0 || c.s == e.s) continue;
+                const u8 *c2 = col + c.s * N;
+                std::fill(K.begin(), K.end(), 0);
+                for (size_t i = 0; i < N; i++) K[(size_t)wts_pext(c1[i], e.mask) << 16 | (size_t)c2[i] << 8 | cp[i]]++;
+                auto pcost = [&](int m2) {
+                    const int b2 = __builtin_popcount((unsigned)m2), nc = 1 << (b1 + b2);
+                    std::fill(h.begin(), h.begin() + (size_t)nc * 256, 0);
+                    for (int a = 0; a < 1 << b1; a++) for (int v = 0; v < 256; v++) {
+                        u64 *row = &h[(size_t)(a << b2 | wts_pext(v, m2)) * 256]; const u16 *k = &K[(size_t)a << 16 | (size_t)v << 8];
+                        for (int q = 0; q < 256; q++) row[q] += k[q];
+                    }
+                    double t = 0;
+                    for (int g = 0; g < nc; g++) {
+                        const u64 *r = &h[(size_t)g * 256]; u64 n = 0; int nz = 0;
+                        for (int q = 0; q < 256; q++) if (r[q]) { n += r[q]; nz++; }
+                        for (int q = 0; q < 256; q++) if (r[q]) t += (double)r[q] * std::log2((double)n / (double)r[q]) / 8;
+                        if (nz) t += (nz - 1) * 0.18;
+                    }
+                    return t;
+                };
+                int m2 = 0; double cost = single;
+                while (b1 + __builtin_popcount((unsigned)m2) < WTS_MBITS) {
+                    int pick = -1; double low = cost;
+                    for (int b = 0; b < 8; b++) if (!(m2 >> b & 1)) {
+                        const double t = pcost(m2 | 1 << b);
+                        if (t < low) { low = t; pick = b; }
+                    }
+                    if (pick < 0 || cost - low < plain * 0.001) break;
+                    m2 |= 1 << pick; cost = low;
+                }
+                if (m2 && plain - cost > e.gain) { e.s2 = c.s; e.mask2 = m2; e.gain = plain - cost; }
+            }
+        }
         if (e.gain > plain * WTS_GAIN) best[p] = e;
     });
+    return best;
+}
+
+WtsLayout wts_learn_layout(const u8 *col, size_t N, size_t B, double scale, int threads, const std::vector<WtsEdge> &best, bool pairs) {
+    WtsLayout L;
     // Best first; a dependency that would close a circle is dropped.
     std::vector<WtsEdge> edges;
-    for (const WtsEdge &e : best) if (e.mask) edges.push_back(e);
+    for (WtsEdge e : best) if (e.mask) {
+        if (!pairs) { e.mask2 = 0; e.gain = e.gain1; if (e.gain <= e.plain * WTS_GAIN) continue; }
+        edges.push_back(e);
+    }
     // Two bytes that tell about each other can be taken either way round,
     // and the saving is much the same.  The one that more places lean on
     // goes first: its dependants then read the same bits of it and share
     // their tables, where the other way round every one of them would be a
     // source with a mask of its own.
     { std::vector<int> leans(B, 0);
-      for (const WtsEdge &e : edges) leans[e.s]++;
+      for (const WtsEdge &e : edges) { leans[e.s]++; if (e.mask2) leans[e.s2]++; }
       for (WtsEdge &e : edges) e.rank = e.gain * leans[e.s]; }
     std::stable_sort(edges.begin(), edges.end(), [](const WtsEdge &a, const WtsEdge &b) { return a.rank > b.rank; });
-    std::vector<int> srcof(B, -1), maskof(B, 0);
+    std::vector<int> srcof(B, -1), maskof(B, 0), src2of(B, -1), mask2of(B, 0);
+    // Does place `from` come, by any chain of sources, to depend on `target`?
+    auto reaches = [&](int from, size_t target) {
+        std::vector<int> todo{ from }; std::vector<char> seen(B, 0);
+        while (!todo.empty()) {
+            const int a = todo.back(); todo.pop_back();
+            if (a < 0 || seen[a]) continue;
+            if ((size_t)a == target) return true;
+            seen[a] = 1; todo.push_back(srcof[a]); todo.push_back(src2of[a]);
+        }
+        return false;
+    };
     for (const WtsEdge &e : edges) {
-        bool circle = false;
-        for (int at = (int)e.s, hops = 0; at >= 0 && !circle; at = srcof[at], hops++) circle = (size_t)at == e.p || hops > (int)B;
-        if (!circle) { srcof[e.p] = (int)e.s; maskof[e.p] = e.mask; }
+        if (reaches((int)e.s, e.p)) continue;
+        srcof[e.p] = (int)e.s; maskof[e.p] = e.mask;
+        // a second source that would close a circle is let go; the first stays
+        if (e.mask2 && !reaches((int)e.s2, e.p)) { src2of[e.p] = (int)e.s2; mask2of[e.p] = e.mask2; }
     }
     // Places share their contexts where they agree - and they settle the
     // mask together.  One place alone sees a weak dependency through noise
@@ -711,7 +793,17 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
     // and the header 499.4 MB): masks chosen place by place 458 845 606
     // bytes for the file, settled together 456 489 158; the layout that
     // was written by hand before any of this, 457 389 278.
-    struct Group { int mask; std::vector<size_t> places; std::vector<u32> J; double cost; bool live; };
+    //
+    // A place with two sources joins in as if it had one: a byte made of
+    // the bits it reads, the lower-numbered source's on top, packed tight.
+    // Its mask is over those packed bits, so two such places share a group
+    // although one reads bit 3 of its sources and the other bit 4 - which
+    // is how the sixteen nibble bytes of a Q5_0 block come to four tables
+    // between them.  Such a group does not merge with a one-source group,
+    // whose mask is over the bits of the source byte as they lie.
+    struct Group { int mask; std::vector<size_t> places; std::vector<u32> J; double cost = 0; bool live; bool two; };
+    // per place with two sources: the lower-numbered (a) and the other (b), and their masks
+    std::vector<int> pa(B, -1), pb(B, -1), pma(B, 0), pmb(B, 0);
     auto jcost = [&](const u32 *J, int mask) {
         const int nc = 1 << __builtin_popcount((unsigned)mask);
         u64 h[16][256]; memset(h, 0, sizeof(u64) * 256 * (size_t)nc);
@@ -727,9 +819,18 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
     };
     std::vector<Group> gs;
     for (size_t p = 0; p < B; p++) if (srcof[p] >= 0) {
-        Group g; g.mask = maskof[p]; g.places = { p }; g.live = true; g.J.assign(65536, 0);
+        Group g; g.mask = maskof[p]; g.places = { p }; g.live = true; g.two = src2of[p] >= 0; g.J.assign(65536, 0);
         const u8 *cp = col + p * N, *cs = col + (size_t)srcof[p] * N;
-        for (size_t i = 0; i < N; i++) g.J[(size_t)cs[i] * 256 + cp[i]]++;
+        if (!g.two) for (size_t i = 0; i < N; i++) g.J[(size_t)cs[i] * 256 + cp[i]]++;
+        else {
+            const bool first = srcof[p] < src2of[p];
+            pa[p] = first ? srcof[p] : src2of[p]; pma[p] = first ? maskof[p] : mask2of[p];
+            pb[p] = first ? src2of[p] : srcof[p]; pmb[p] = first ? mask2of[p] : maskof[p];
+            const u8 *ca = col + (size_t)pa[p] * N, *cb = col + (size_t)pb[p] * N;
+            const int bb = __builtin_popcount((unsigned)pmb[p]);
+            g.mask = (1 << (bb + __builtin_popcount((unsigned)pma[p]))) - 1;
+            for (size_t i = 0; i < N; i++) g.J[(size_t)(wts_pext(ca[i], pma[p]) << bb | wts_pext(cb[i], pmb[p])) * 256 + cp[i]]++;
+        }
         gs.push_back(std::move(g));
     }
     const size_t G = gs.size();
@@ -738,6 +839,7 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
     struct Pair { double delta; int mask; };
     std::vector<Pair> pr(G * G, Pair{ 0, 0 });
     auto pair = [&](size_t a, size_t b) {
+        if (gs[a].two != gs[b].two) return Pair{ 1e300, 0 };
         std::vector<u32> J(65536);
         for (size_t i = 0; i < 65536; i++) J[i] = gs[a].J[i] + gs[b].J[i];
         const int both = gs[a].mask | gs[b].mask;
@@ -772,25 +874,49 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
     for (Group &g : gs) if (g.live) {
         if (g.mask && jcost(g.J.data(), g.mask) < jcost(g.J.data(), 0)) continue;
         g.live = false;
-        for (size_t p : g.places) srcof[p] = -1;
+        for (size_t p : g.places) srcof[p] = src2of[p] = -1;
     }
-    std::vector<int> masks;
-    for (const Group &g : gs) if (g.live && std::find(masks.begin(), masks.end(), g.mask) == masks.end()) masks.push_back(g.mask);
+    bool some = false; for (const Group &g : gs) some = some || g.live;
+    if (!some || contexts() > WTS_LCTX) return L;
+    // The folds, each once.  One source: the masked bits, packed.  Two: the
+    // group's mask is over the packed bits of both, so it is taken apart
+    // into the bits it keeps of each; the first source's fold is shifted
+    // past the second's, and the two add up to the number of the pair.
+    std::vector<int> masks;                            // one-source masks in order, as before pairs
+    for (const Group &g : gs) if (g.live && !g.two && std::find(masks.begin(), masks.end(), g.mask) == masks.end()) masks.push_back(g.mask);
     std::sort(masks.begin(), masks.end());
-    if (masks.empty() || masks.size() > 255 || contexts() > WTS_LCTX) return L;
-    L.src.assign(B, WTS_NOSRC); L.fd.assign(B, 0); L.base.assign(B, 0);
-    for (int m : masks) { Byte f(256); for (int v = 0; v < 256; v++) f[v] = (u8)wts_pext(v, m); L.folds.push_back(f); }
+    std::map<Byte, int> have;
+    auto fold = [&](int mask, int shift) {
+        Byte f(256); for (int v = 0; v < 256; v++) f[v] = (u8)(wts_pext(v, mask) << shift);
+        auto it = have.find(f);
+        if (it == have.end()) { it = have.emplace(f, (int)L.folds.size()).first; L.folds.push_back(f); }
+        return it->second;
+    };
+    for (int m : masks) fold(m, 0);
+    L.src.assign(B, WTS_NOSRC); L.src2.assign(B, WTS_NOSRC); L.fd.assign(B, 0); L.fd2.assign(B, 0); L.base.assign(B, 0);
     int at = 0;
     for (const Group &g : gs) if (g.live) {
-        const int fd = (int)(std::find(masks.begin(), masks.end(), g.mask) - masks.begin());
-        for (size_t p : g.places) { L.src[p] = (u16)srcof[p]; L.fd[p] = (u8)fd; L.base[p] = (u8)at; }
+        for (size_t p : g.places) {
+            L.base[p] = (u8)at;
+            if (!g.two) { L.src[p] = (u16)srcof[p]; L.fd[p] = (u8)std::min(255, fold(g.mask, 0)); continue; }
+            const int bb = __builtin_popcount((unsigned)pmb[p]), ba = __builtin_popcount((unsigned)pma[p]);
+            const int lo = g.mask & ((1 << bb) - 1), hi = g.mask >> bb & ((1 << ba) - 1);
+            L.src[p] = (u16)pa[p]; L.fd[p] = (u8)std::min(255, fold(wts_pdep(hi, pma[p]), __builtin_popcount((unsigned)lo)));
+            if (lo) { L.src2[p] = (u16)pb[p]; L.fd2[p] = (u8)std::min(255, fold(wts_pdep(lo, pmb[p]), 0)); }
+        }
         at += 1 << __builtin_popcount((unsigned)g.mask);
     }
+    if (L.folds.size() > 255) return WtsLayout();
     L.nctx = at;
     // HZ_WTS_LEARNED=1 prints the layout: place <- source / mask @ base.
     if (getenv("HZ_WTS_LEARNED")) {
         std::string t = strf("  wts learned B=%zu contexts=%d:", B, at);
-        for (size_t p = 0; p < B; p++) if (L.src[p] != WTS_NOSRC) t += strf(" %zu<-%u/%02x@%d", p, (unsigned)L.src[p], (unsigned)masks[L.fd[p]], (int)L.base[p]);
+        auto bits = [&](int fd) { int m = 0; for (int b = 0; b < 8; b++) if (L.folds[fd][1 << b] != L.folds[fd][0]) m |= 1 << b; return m; };
+        for (size_t p = 0; p < B; p++) if (L.src[p] != WTS_NOSRC) {
+            t += strf(" %zu<-%u/%02x", p, (unsigned)L.src[p], (unsigned)bits(L.fd[p]));
+            if (L.src2[p] != WTS_NOSRC) t += strf("+%u/%02x", (unsigned)L.src2[p], (unsigned)bits(L.fd2[p]));
+            t += strf("@%d", (int)L.base[p]);
+        }
         fprintf(stderr, "%s\n", t.c_str());
     }
     return L;
@@ -800,6 +926,7 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
 //   u8 folds
 //   [fold tables, 256 bytes each
 //    u16 source of each place (0xFFFF: none)   u8 fold of each place
+//    part kind 6 only: u16 second source of each place, u8 its fold
 //    u16 visiting order of the places]
 //   then one plane's worth: bitmap, tables, stored bytes, stream
 //
@@ -807,7 +934,8 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
 // so - and within a tile place by place in the visiting order: first every
 // record's byte at the first place, then every record's byte at the second.
 // A place's context is its base, plus the fold of its source byte when it
-// has one - which is why the order is in the stream: a source has to be
+// has one, plus the fold of its second source's when it has two - which is
+// why the order is in the stream: a source has to be
 // visited before the place that asks for it, and Q6_K keeps its high bits
 // behind its low ones.
 //
@@ -824,24 +952,42 @@ WtsLayout wts_learn(const u8 *col, size_t N, size_t B, double scale, int threads
 // The last record of a part may be short; places are counted from the
 // part's first byte, a place beyond the end has no symbol, and a source
 // beyond the end reads as zero.
-struct WtsVisit { u16 pos, src; u8 base, fd; };
+struct WtsVisit { u16 pos, src; u8 base, fd; u16 src2; u8 fd2; };
 
-Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
+// *pairs comes back true when some place of the result has two sources:
+// the part is then of kind WTS_RECORD2, which carries them.  With `est`
+// nothing is packed: *est is what the layout looks to cost on this part,
+// from the histograms alone, for choosing between two layouts.
+Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L, bool *pairs = nullptr, double *est = nullptr) {
     // A layout is learned for a kind of record, and a part is one piece of
     // one tensor: in a small one a group of places may not earn the tables
     // its contexts need.  Each group - the places that share their contexts
     // - is costed both ways on this part's own bytes, and goes back to the
     // plain model where that is no dearer.
-    std::vector<u16> src(B, WTS_NOSRC);
+    std::vector<u16> src(B, WTS_NOSRC), src2(B, WTS_NOSRC);
+    // what the sources of place k say in the record at `base`, and the most they can say
+    auto lean = [&](size_t k, size_t base, size_t len) {
+        int c = L->folds[L->fd[k]][src[k] < len ? d[base + src[k]] : 0];
+        if (src2[k] != WTS_NOSRC) c += L->folds[L->fd2[k]][src2[k] < len ? d[base + src2[k]] : 0];
+        return c;
+    };
+    auto top_of = [&](size_t k) {
+        int a = 0, b = 0;
+        for (int v = 0; v < 256; v++) a = std::max<int>(a, L->folds[L->fd[k]][v]);
+        if (src2[k] != WTS_NOSRC) for (int v = 0; v < 256; v++) b = std::max<int>(b, L->folds[L->fd2[k]][v]);
+        return a + b;
+    };
     if (L && L->any()) {
-        src = L->src;
+        src = L->src; src2 = L->src2;
         std::vector<u64> hp(B * 256, 0), hc((size_t)L->nctx * 256, 0);
-        for (size_t base = 0; base < n; base += B) {
+        // An estimate is made from some 65 000 records spread over the
+        // part, each counted for as many as it stands for.
+        const size_t stride = est ? std::max<size_t>(1, n / B / 65536) : 1;
+        for (size_t base = 0; base < n; base += B * stride) {
             const size_t len = std::min(B, n - base);
             for (size_t k = 0; k < len; k++) {
-                hp[k * 256 + d[base + k]]++;
-                if (src[k] != WTS_NOSRC)
-                    hc[(size_t)(L->base[k] + L->folds[L->fd[k]][src[k] < len ? d[base + src[k]] : 0]) * 256 + d[base + k]]++;
+                hp[k * 256 + d[base + k]] += stride;
+                if (src[k] != WTS_NOSRC) hc[(size_t)(L->base[k] + lean(k, base, len)) * 256 + d[base + k]] += stride;
             }
         }
         for (int g = 0; g < L->nctx; g++) {
@@ -849,17 +995,22 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
             for (size_t k = 0; k < B; k++) if (src[k] != WTS_NOSRC && L->base[k] == g) {
                 each += wts_hcost(&hp[k * 256]);
                 for (int q = 0; q < 256; q++) sum[q] += hp[k * 256 + q];
-                if (top < 0) for (int v = 0; v < 256; v++) top = std::max<int>(top, L->folds[L->fd[k]][v]);
+                top = std::max(top, top_of(k));
             }
             if (top < 0) continue;
             for (int c = g; c <= g + top; c++) lay += wts_hcost(&hc[(size_t)c * 256]);
-            if (lay >= std::min(each, wts_hcost(sum)))
-                for (size_t k = 0; k < B; k++) if (src[k] != WTS_NOSRC && L->base[k] == g) src[k] = WTS_NOSRC;
+            if (lay >= std::min(each, wts_hcost(sum))) {
+                for (size_t k = 0; k < B; k++) if (src[k] != WTS_NOSRC && L->base[k] == g) src[k] = src2[k] = WTS_NOSRC;
+            } else if (est) *est += lay;
         }
+        if (est) for (size_t k = 0; k < B; k++) if (src[k] == WTS_NOSRC) *est += wts_hcost(&hp[k * 256]);
     }
+    if (est) return Byte();
     bool two = false;
     std::vector<char> use(B, 1);
-    for (size_t k = 0; k < B; k++) { use[k] = src[k] == WTS_NOSRC; two = two || !use[k]; }
+    bool both = false;
+    for (size_t k = 0; k < B; k++) { use[k] = src[k] == WTS_NOSRC; two = two || !use[k]; both = both || src2[k] != WTS_NOSRC; }
+    if (pairs) *pairs = both;
     Byte cls; const int ncls = wts_classes(d, n, B, use, cls);
     const int nctx = ncls + (two ? L->nctx : 0);
     if (two) for (size_t k = 0; k < B; k++) if (!use[k]) cls[k] = (u8)(ncls + L->base[k]);
@@ -870,7 +1021,8 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
       while (ord.size() < B) {
           const size_t before = ord.size();
           std::vector<u16> now;
-          for (size_t k = 0; k < B; k++) if (!done[k] && (use[k] || done[src[k]])) now.push_back((u16)k);
+          for (size_t k = 0; k < B; k++)
+              if (!done[k] && (use[k] || (done[src[k]] && (src2[k] == WTS_NOSRC || done[src2[k]])))) now.push_back((u16)k);
           for (u16 k : now) { done[k] = 1; ord.push_back(k); }
           if (ord.size() == before) throw Error("wts: a layout runs in a circle");
       } }
@@ -883,6 +1035,7 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
         for (const Byte &f : L->folds) out.insert(out.end(), f.begin(), f.end());
         for (size_t k = 0; k < B; k++) put16(out, src[k]);
         out.insert(out.end(), L->fd.begin(), L->fd.end());
+        if (both) { for (size_t k = 0; k < B; k++) put16(out, src2[k]); out.insert(out.end(), L->fd2.begin(), L->fd2.end()); }
         for (u16 v : ord) put16(out, v);
     }
     Byte sym(n), ctx(n); size_t at = 0;
@@ -895,7 +1048,7 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
                 const size_t base = r * B, len = std::min(B, n - base);
                 if (k >= len) continue;
                 int c = cls[k];
-                if (!use[k]) c += L->folds[L->fd[k]][src[k] < len ? d[base + src[k]] : 0];
+                if (!use[k]) c += lean(k, base, len);
                 sym[at] = d[base + k]; ctx[at] = (u8)c; at++;
             }
         }
@@ -912,7 +1065,7 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
         std::vector<double> coded(L->folds.size(), 0), stored(L->folds.size(), 0);
         std::vector<int> group(nctx, -1);
         for (size_t k = 0; k < B; k++) if (!use[k]) {
-            int top = 0; for (int b = 0; b < 256; b++) top = std::max<int>(top, L->folds[L->fd[k]][b]);
+            const int top = top_of(k);
             for (int c = cls[k]; c <= cls[k] + top; c++) group[c] = L->fd[k];
         }
         for (int c = ncls; c < nctx; c++) if (group[c] >= 0) {
@@ -928,7 +1081,7 @@ Byte wts_record_pack(const u8 *d, size_t n, size_t B, const WtsLayout *L) {
     return out;
 }
 
-void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
+void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw, bool pairs) {
     auto bad = [] { throw Error("wts: broken record part"); };
     Rd r{ d, d + n }; const size_t B = r.d(); const int nctx = r.w(); const size_t T = r.w();
     if (!B || B > 65535 || nctx < 1 || nctx > 256 || !T || (u64)T * B > ((u64)8 << 20)) bad();
@@ -936,10 +1089,12 @@ void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
     const int nfold = r.b();
     const u8 *folds = r.take((u64)nfold * 256);
     std::vector<WtsVisit> v(B);
-    for (size_t k = 0; k < B; k++) v[k] = { (u16)k, WTS_NOSRC, cls[k], 0 };
+    for (size_t k = 0; k < B; k++) v[k] = { (u16)k, WTS_NOSRC, cls[k], 0, WTS_NOSRC, 0 };
+    if (pairs && !nfold) bad();
     if (nfold) {
-        std::vector<u16> src(B); for (size_t k = 0; k < B; k++) src[k] = r.w();
-        const u8 *fd = r.take(B);
+        std::vector<u16> src(B), src2(B, WTS_NOSRC); for (size_t k = 0; k < B; k++) src[k] = r.w();
+        const u8 *fd = r.take(B), *fd2 = nullptr;
+        if (pairs) { for (size_t k = 0; k < B; k++) src2[k] = r.w(); fd2 = r.take(B); }
         std::vector<int> top(nfold, 0), when(B, -1);
         for (int f = 0; f < nfold; f++) for (int b = 0; b < 256; b++) top[f] = std::max<int>(top[f], folds[f * 256 + b]);
         // The order must name every place once, a source must come before
@@ -949,9 +1104,16 @@ void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
         for (size_t t = 0; t < B; t++) {
             const u16 k = r.w(); if (k >= B || when[k] >= 0) bad();
             when[k] = (int)t;
-            v[t] = { k, src[k], cls[k], src[k] == WTS_NOSRC ? (u8)0 : fd[k] };
-            if (src[k] == WTS_NOSRC) { if (cls[k] >= nctx) bad(); continue; }
-            if (src[k] >= B || when[src[k]] < 0 || fd[k] >= nfold || cls[k] + top[fd[k]] >= nctx) bad();
+            const bool second = src2[k] != WTS_NOSRC;
+            v[t] = { k, src[k], cls[k], src[k] == WTS_NOSRC ? (u8)0 : fd[k], src2[k], second ? fd2[k] : (u8)0 };
+            if (src[k] == WTS_NOSRC) { if (cls[k] >= nctx || second) bad(); continue; }
+            if (src[k] >= B || src[k] == k || when[src[k]] < 0 || fd[k] >= nfold) bad();
+            int reach = top[fd[k]];
+            if (second) {
+                if (src2[k] >= B || src2[k] == k || when[src2[k]] < 0 || fd2[k] >= nfold) bad();
+                reach += top[fd2[k]];
+            }
+            if (cls[k] + reach >= nctx) bad();
         }
     } else for (size_t k = 0; k < B; k++) if (cls[k] >= nctx) bad();
     WtsPlane P; wts_plane_head(r, raw, nctx, P);
@@ -961,7 +1123,7 @@ void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
     // table of 256 per (base, fold) that some place uses.
     std::vector<std::vector<u32>> offs; std::vector<int> which(B, -1);
     { std::map<std::pair<int, int>, int> seen;
-      for (size_t t = 0; t < B; t++) if (v[t].src != WTS_NOSRC) {
+      for (size_t t = 0; t < B; t++) if (v[t].src != WTS_NOSRC && v[t].src2 == WTS_NOSRC) {
           const std::pair<int, int> key{ v[t].base, v[t].fd };
           auto it = seen.find(key);
           if (it == seen.end()) {
@@ -989,9 +1151,17 @@ void wts_record_unpack(const u8 *d, size_t n, u8 *out, size_t raw) {
             if (w.src != WTS_NOSRC) {
                 // A column is coded or stored as a whole - the packer sees
                 // to that - and one that is half of each is damage.
-                const u32 *TO = offs[(size_t)which[t]].data(); const u8 *sc = &col[(size_t)w.src * T];
+                const u8 *sc = &col[(size_t)w.src * T];
                 u32 any = 0, all = WTS_NONE;
-                for (size_t k = 0; k < m; k++) { const u32 o = TO[sc[k]]; toff[k] = o; any |= o; all &= o; }
+                if (w.src2 == WTS_NOSRC) {
+                    const u32 *TO = offs[(size_t)which[t]].data();
+                    for (size_t k = 0; k < m; k++) { const u32 o = TO[sc[k]]; toff[k] = o; any |= o; all &= o; }
+                } else {
+                    // two sources: their folds add up to the context
+                    const u8 *F1 = folds + (size_t)w.fd * 256, *F2 = folds + (size_t)w.fd2 * 256, *sc2 = &col[(size_t)w.src2 * T];
+                    const u32 *PO = &P.off[w.base];
+                    for (size_t k = 0; k < m; k++) { const u32 o = PO[F1[sc[k]] + F2[sc2[k]]]; toff[k] = o; any |= o; all &= o; }
+                }
                 if (all != WTS_NONE && any == WTS_NONE) bad();
                 one = all; offp = toff.data();
             }
@@ -1194,8 +1364,9 @@ bool wts_tensors(const u8 *d, size_t n, u64 &data_start, std::vector<GTensor> &t
 }
 
 // B2 and learned2: a second record size to try, see the plan.
+// The p-layouts are the ones learned with two sources allowed.
 struct WPart { u8 kind; u64 off, len; int w; u32 type; size_t cols, B; const WtsLayout *learned = nullptr;
-               size_t B2 = 0; const WtsLayout *learned2 = nullptr; };
+               size_t B2 = 0; const WtsLayout *learned2 = nullptr; const WtsLayout *learnedp = nullptr, *learned2p = nullptr; };
 
 // Cut a block into parts.  A GGUF file: the header, then every tensor in
 // file order - floats in pieces of whole rows, quantised tensors in pieces
@@ -1272,15 +1443,31 @@ Byte wts_model_pack(const u8 *s, size_t len, const WPart &p, u8 &kind) {
         o = wts_record_pack(s, len, p.B, nullptr);
         // HZ_NO_LAYOUT is a measurement switch: places only, nothing learned.
         const bool layouts = !getenv("HZ_NO_LAYOUT");
-        if (p.learned && p.learned->any() && layouts) {
-            Byte t = wts_record_pack(s, len, p.B, p.learned); if (t.size() < o.size()) o.swap(t);
+        bool pairs = false, with = false;              // of the trial, of the winner
+        // A record size may have two layouts, learned with and without
+        // second sources.  Neither is always the better - MEASURED on
+        // eleven quantisations of bge-m3: with pairs Q5_0 is 1.3 % smaller
+        // and Q6_K 0.56 % larger, the pairs standing in the way of tables
+        // the one-source places would have shared.  The part's histograms
+        // say which to try; the trial against the plain model is the same.
+        auto pick = [&](size_t B, const WtsLayout *one, const WtsLayout *two) -> const WtsLayout * {
+            if (!layouts) return nullptr;
+            const bool a = one && one->any(), b = two && two->any();
+            if (!a || !b) return a ? one : b ? two : nullptr;
+            double ea = 0, eb = 0;
+            wts_record_pack(s, len, B, one, nullptr, &ea); wts_record_pack(s, len, B, two, nullptr, &eb);
+            return eb < ea ? two : one;
+        };
+        if (const WtsLayout *L = pick(p.B, p.learned, p.learnedp)) {
+            Byte t = wts_record_pack(s, len, p.B, L, &pairs); if (t.size() < o.size()) { o.swap(t); with = pairs; }
         }
         if (p.B2) {
-            Byte t = wts_record_pack(s, len, p.B2, nullptr); if (t.size() < o.size()) o.swap(t);
-            if (p.learned2 && p.learned2->any() && layouts) {
-                Byte u = wts_record_pack(s, len, p.B2, p.learned2); if (u.size() < o.size()) o.swap(u);
+            Byte t = wts_record_pack(s, len, p.B2, nullptr); if (t.size() < o.size()) { o.swap(t); with = false; }
+            if (const WtsLayout *L = pick(p.B2, p.learned2, p.learned2p)) {
+                Byte u = wts_record_pack(s, len, p.B2, L, &pairs); if (u.size() < o.size()) { o.swap(u); with = pairs; }
             }
         }
+        if (with) kind = WTS_RECORD2;
     } else if (p.kind == WTS_ZSTD) {
         o.resize(ZSTD_compressBound(len));
         const size_t z = ZSTD_compress(o.data(), o.size(), s, len, 19);
@@ -1340,7 +1527,7 @@ Byte wts_part_pack(const u8 *d, const WPart &p, u8 &kind) {
     // What is left is no longer whole records of eight once blocks are out
     // of it: the inner model is the block's.
     WPart q = p;
-    if (p.B2) { q.B = p.B2; q.learned = p.learned2; q.B2 = 0; q.learned2 = nullptr; }
+    if (p.B2) { q.B = p.B2; q.learned = p.learned2; q.learnedp = p.learned2p; q.B2 = 0; q.learned2 = q.learned2p = nullptr; }
     u8 inner; const Byte body = wts_model_pack(kept.data(), kept.size(), q, inner);
     w.push_back(inner); w.insert(w.end(), body.begin(), body.end());
     if (w.size() < o.size()) { o.swap(w); kind = WTS_REPEAT; }
@@ -1380,7 +1567,7 @@ void wts_part_unpack(u8 kind, const u8 *d, size_t n, u8 *out, size_t raw) {
     if (kind == WTS_RAW) { if (n != raw) throw Error("wts: a raw part has the wrong length"); if (raw) memcpy(out, d, raw); }
     else if (kind == WTS_ZSTD) { const size_t z = ZSTD_decompress(out, raw, d, n); if (ZSTD_isError(z) || z != raw) throw Error("wts: broken zstd part"); }
     else if (kind == WTS_FLOAT)  wts_float_unpack(d, n, out, raw);
-    else if (kind == WTS_RECORD) wts_record_unpack(d, n, out, raw);
+    else if (kind == WTS_RECORD || kind == WTS_RECORD2) wts_record_unpack(d, n, out, raw, kind == WTS_RECORD2);
     else if (kind == WTS_REPEAT) wts_repeat_unpack(d, n, out, raw);
     else throw Error("wts: unknown part kind");
 }
@@ -1409,7 +1596,8 @@ void wts_parallel(size_t count, int threads, const std::function<void(size_t)> &
 // One layout per kind of record in the block, learned from records spread
 // evenly over every part of that kind.  The sample is laid out by place, so
 // that the counting loops read two straight columns.
-typedef std::map<std::pair<u32, size_t>, WtsLayout> WtsLearned;
+typedef std::map<std::pair<u32, size_t>, WtsLayout> WtsLearned;      // by (type, record size)
+constexpr u32 WTS_PAIRS = 0x80000000u;      // on the type: the layout learned with second sources
 
 void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearned &out) {
     if (getenv("HZ_NO_LEARN")) return;
@@ -1437,11 +1625,22 @@ void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearn
         }
         // The layout is sized for the largest part of the kind; a smaller
         // one strikes what it cannot afford, see wts_record_pack.
-        out[kv.first] = wts_learn(col.data(), got, B, (double)most / (double)got, threads);
+        const std::vector<WtsEdge> edges = wts_learn_edges(col.data(), got, B, threads);
+        const double scale = (double)most / (double)got;
+        out[kv.first] = wts_learn_layout(col.data(), got, B, scale, threads, edges, false);
+        // And once more with second sources allowed, kept if it has any.
+        // HZ_NO_PAIRS is a measurement switch.
+        bool paired = false; for (const WtsEdge &e : edges) paired = paired || e.mask2;
+        if (paired && !getenv("HZ_NO_PAIRS")) {
+            WtsLayout two = wts_learn_layout(col.data(), got, B, scale, threads, edges, true);
+            bool any = false; for (u16 x : two.src2) any = any || x != WTS_NOSRC;
+            if (any) out[{ type | WTS_PAIRS, B }] = std::move(two);
+        }
     }
     for (WPart &p : parts) if (p.kind == WTS_RECORD) {
-        auto it = out.find({ p.type, p.B }); if (it != out.end()) p.learned = &it->second;
-        if (p.B2) { it = out.find({ p.type, p.B2 }); if (it != out.end()) p.learned2 = &it->second; }
+        auto find = [&](u32 type, size_t B) { auto it = out.find({ type, B }); return it == out.end() ? nullptr : &it->second; };
+        p.learned = find(p.type, p.B); p.learnedp = find(p.type | WTS_PAIRS, p.B);
+        if (p.B2) { p.learned2 = find(p.type, p.B2); p.learned2p = find(p.type | WTS_PAIRS, p.B2); }
     }
 }
 
