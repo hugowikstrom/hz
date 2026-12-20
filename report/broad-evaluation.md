@@ -1438,6 +1438,21 @@ it, between 256 MiB and 1 GiB. Where that holds fewer than four chunks
 the reader goes back to the one sum over the file, which is then the
 faster check (5.1 s).
 
+**What a second reader found.** The night's decoders were fuzzed as they
+were written — 3 800 damaged archives over the container kinds, 750
+damaged model headers at pack time: no crash, no hang, no wrong file. An
+independent review of the same code, asked for logic holes that bit
+flips do not find, found no out-of-bounds access in the decoders and
+found nine other things, each confirmed before it was fixed. The worst
+was older than the night: the register's names went straight into the
+output path, so an archive naming `../../x` wrote there. Names are now
+checked (relative, no `..`, not through a link the archive itself
+creates), block indexes and offsets too; the JSON reader counts its own
+depth after 400 000 brackets in a safetensors header ran its stack out;
+chunk and part sizes are capped at what the packers cut, after a 42-byte
+container cost 6 GiB; streamed files take turns. Left as it is: a
+hostile model file can still make *packing* slow.
+
 **Tried and not kept, measured:**
 
 * *An AVX2 gather for the decode loop* — eight states stepped at once.
