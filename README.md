@@ -905,6 +905,11 @@ outside that boundary.
 
 ## The test suite
 
+The tests of release 2.1 in one place — the suite, thirteen model files,
+a 42 GB model against zstd and xz, mode `small` before and after:
+[report/hz-2.1-tests.md](report/hz-2.1-tests.md)
+([PDF](report/hz-2.1-tests.pdf)).
+
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
 bash tests/test-all.sh                # 104 checks: symlinks, åäö, newlines
