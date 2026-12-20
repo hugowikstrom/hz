@@ -1237,6 +1237,186 @@ way; the disk and the checksum are most of it.
 * *Still no ZipNN comparison*, and the file still has to fit in memory —
   the Qwen model is measured on its first GiB for that reason.
 
+Section 4.9 takes up the first three of these and the memory half of the
+last.
+
+### 4.9 The weight coder a night later: it learns the formats, streams, and reads three kinds of file
+
+Section 4.8 ended on five limits. Three of them, and half of a fourth,
+were worked on in one night, 19–20 December 2026; this section is what was built, what it measured,
+and what was tried and thrown away. Same machine, same caveat about its
+clock.
+
+**Layouts are learned, not written down.** 4.8 described Q5_K and Q6_K by
+name and gave every other format the place-in-record model. The two
+descriptions are gone. For each kind of record in a file the packer now
+samples up to 65 535 records and measures, for every place in the record,
+how much each half of every other place's byte says about it; the best
+three sources of a place get a bit mask grown greedily; the dependencies
+that pay for their tables are kept, ranked so that a byte many places
+lean on comes first, and merged into shared tables where two places read
+the same way. The result is expressed in the stream as *which byte is
+the context of which* — the decoder has no idea a format exists. Each
+16 MiB part then re-costs every dependency on its own bytes and strikes
+the ones that do not pay there.
+
+It found the two hand-written layouts again, and things in them nobody
+had written down. Eleven quantisations of `bge-m3`, made here with
+`llama-quantize` from the fp16 file, each packed, unpacked and compared:
+
+| type | file | zstd −19 −−long | hz, 4.8's coder | hz now | of the file |
+|:--|--:|--:|--:|--:|--:|
+| Q2_K | 366 114 880 | 342 172 995 | 329 501 031 | **326 637 491** | 0.8922 |
+| Q3_K_M | 402 290 752 | 377 793 695 | 365 130 851 | **362 459 000** | 0.9010 |
+| Q4_0 | 421 558 336 | 389 440 223 | 373 287 227 | **372 655 501** | 0.8840 |
+| Q4_1 | 440 432 704 | 411 380 864 | 390 637 891 | **389 121 174** | 0.8835 |
+| Q4_K_M | 437 778 496 | 412 016 396 | 396 523 940 | **395 977 985** | 0.9045 |
+| Q5_0 | 459 307 072 | 436 626 688 | 422 245 499 | **416 115 937** | 0.9060 |
+| Q5_K_M | 467 662 912 | 445 066 836 | 427 071 389 | **426 514 643** | 0.9120 |
+| Q6_K | 499 415 104 | 476 309 005 | 457 389 278 | **456 495 939** | 0.9141 |
+| Q8_0 | 634 553 760 | 594 118 935 | 576 052 059 | **574 324 102** | 0.9051 |
+| IQ3_S | 381 450 304 | 358 294 459 | — | **343 706 202** | 0.9011 |
+| IQ4_XS | 414 087 232 | 388 004 542 | 375 452 271 | **374 832 497** | 0.9052 |
+
+(The last column is of the whole file, metadata and vocabulary included.
+4.8's coder was not run on IQ3_S.) The gain over 4.8's coder is small
+where a layout had been written by hand and 1.5 % where it had not
+(Q5_0). The point is the other one: a format that appears next year is
+modelled the day it appears.
+
+What the learner had to get right, each found by a file it lost on:
+
+* A 256 × 256 joint histogram of two bytes is undersampled at 65 535
+  records and looks informative when it is not. Sources are screened on
+  half-bytes, 16 × 256 cells, with the Miller–Madow correction.
+* Charging each place for its own tables rejected dependencies that are
+  real but shared. Places are judged on entropy with a penalty per used
+  cell; tables are paid for once, per group of places that share them.
+* A layout sized for the sample is too rich for a small tensor. It is
+  sized for the largest part of its kind, and a smaller part strikes
+  what it cannot afford.
+
+**A model larger than memory.** In mode `modell` a file of 256 MiB or more
+is a block of its own, mapped and never read whole: the coder packs a
+window of parts at a time and writes them out, and unpacks from the
+mapped archive straight into the file, decoding the next window while
+the previous one is written. The file's checksum for the register is
+computed beside the packing by its own thread — a file whose size no
+other file shares cannot be a duplicate, so nothing waits for it.
+`Qwen3-8B-Q5_K_M.gguf`, 5 851 112 224 bytes, on a machine with 28 GiB of
+which 6 to 13 were free:
+
+| | bytes | pack | unpack | peak memory |
+|:--|--:|--:|--:|--:|
+| hz `modell` | **5 560 743 140** | 34.3 s | 5.78 s | 2.4 GiB packing, 0.8 unpacking |
+| zstd −19 −−long, all threads | 5 802 211 981 | 349.6 s | 5.89 s to `/dev/null` | |
+| xz −9e, all threads | 5 797 801 120 | 926.1 s | 9.00 s to `/dev/null` | |
+
+4.96 % off a file zstd takes 0.84 % off, in a tenth of the time. (With
+the file out of the page cache the pack is 45 s; the disk reads it at
+that speed.)
+
+**A sum on every part.** With the decoder at six seconds for that file,
+the restore at first took seventeen: BLAKE2b over the output is one thread at
+2.0 s/GiB. Every part now carries the BLAKE2b-128 of its own bytes,
+checked on the core that decoded it, and `hz unpack` relies on those for
+a streamed file; `hz -t` still computes the whole-file sum and compares
+it with the register (12.9 s). Container version 2; version 1 is still
+read.
+
+**Columns for the decoder.** A quantised record's symbols were coded
+record by record, so the decoder changed table at every byte. They are
+now coded a tile of records at a time, place by place — all the first
+bytes, then all the second — so a run of symbols shares its table and the
+unrolled loop that the float planes use applies. The first GiB of Qwen:
+7.3 s to 4.65 s on one core, 1.17 s to 0.83 s on all. The earlier order
+(part kind 3) never left this machine and is not read.
+
+**"The same as before."** A model of probabilities cannot say that, and
+some weights are exactly that. 4.1 % of the 32-weight blocks of whisper
+large-v3-turbo in Q5_0 are byte-for-byte copies of an earlier block of
+the same tensor, and the embedding of Qwen3-8B has rows that are copies
+of other rows (0.5 % of its first 1.5 GB). On the whisper file the coder
+lost to zstd under a byte split, because LZ can say it. So a part is
+first searched for rows or records that occurred earlier in it; where
+they come to half a percent they are listed — how many units on, how
+many back — and the model codes the rest (part kind 5). That file:
+522 494 963 bytes without, 509 746 549 with.
+
+**Three kinds of file.** The plan of a file — where its tensors are and
+what they hold — now comes from a GGUF tensor table, a safetensors JSON
+header, or a walk through whisper.cpp's ggml framing, and nothing after
+the plan knows which. A header that lies (JSON cut short, tensors that
+overlap, brackets nested five thousand deep, a tensor type of unknown
+size) makes the file an ordinary file. 250 damaged copies of each kind
+were packed and unpacked: no crash, no hang, none not restored.
+
+**Whole files**, 24 threads, as they stand at the end of the night:
+
+| file | bytes | zstd −19 −−long | xz −9e | hz `modell` | hz saves | hz packs | hz restores | zstd packs | xz packs |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| `bge-m3-FP16.gguf` (fp16) | 1 157 671 200 | 1 042 321 315 | 1 013 983 508 | **945 450 585** | 18.33 % | 8.3 s | 1.84 s | 99 s | 271 s |
+| `Qwen3-8B-Q5_K_M.gguf` | 5 851 112 224 | 5 802 211 981 | 5 797 801 120 | **5 560 743 140** | 4.96 % | 34.3 s | 5.78 s | 350 s | 926 s |
+| `bge-m3-fp16.safetensors`¹ | 1 150 865 696 | 1 040 650 679 | 1 012 394 740 | **943 714 224** | 18.00 % | 5.3 s | 1.33 s | 98 s | 264 s |
+| `ggml-large-v3-turbo-q5_0.bin` | 574 041 195 | 517 857 476 | 512 948 932 | **509 746 549** | 11.20 % | 6.9 s | 0.70 s | 54 s | 150 s |
+| `ggml-kb-whisper-large-q5_0.bin` | 1 081 140 203 | 1 033 015 821 | 1 026 889 340 | **1 003 268 359** | 7.20 % | 10.9 s | 1.26 s | 91 s | 198 s |
+| `ggml-large-v3.bin` (fp16) | 3 095 033 483 | 2 833 367 480 | 2 743 824 260 | **2 587 936 036** | 16.38 % | 14.0 s | 2.50 s | 209 s | 534 s |
+
+¹ the fp16 tensors of the GGUF file, the same bytes in safetensors framing, written by a script here.
+
+Every hz archive was unpacked and compared bit for bit. "Restores" is the
+whole unpack — decode, checksum, write; zstd and xz decode the same files
+to `/dev/null` in 0.6–6.6 s and 5.6–14.4 s.
+
+The streamed path first gave each thread one part per window. Whisper's
+files have a bias between every two matrices, so most parts were a few
+kilobytes and most threads idle; a window is now measured in bytes. That
+alone took `ggml-large-v3-turbo-q5_0.bin` from 21.1 s to 6.9 s packing
+and 1.51 s to 0.70 s unpacking, and the fp16 `ggml-large-v3.bin` from
+6.62 s to 2.50 s unpacking.
+
+The formats that pack 32 weights to a block (Q4_0, Q4_1, Q5_0, Q5_1,
+Q8_0) are tried two ways on every part, with one block as the record and
+with eight: the block is what repeats, and eight of them let a byte lean
+on the block next door, worth 0.24 % on Q8_0.
+
+**Tried and not kept, measured:**
+
+* *An AVX2 gather for the decode loop* — eight states stepped at once.
+  6.1 s against 4.1 s for 1.1 GB on one core: the gather's latency is
+  longer than the scalar loop's whole step, and the eight states were
+  already independent work for the out-of-order core.
+* *AVX2 BLAKE2b.* 3.58 s/GiB against 2.15 s/GiB for the compiler's scalar
+  code, digest identical. BLAKE2b is 64-bit adds and rotates; four lanes
+  of them do not beat one register file here. The part sums solved the
+  problem the hash had instead.
+* *A second context byte per place.* Estimated on the samples at 0.3 to
+  0.8 % on the common formats and 3.5 % on Q5_0, for a decoder that
+  reads two bytes to pick a table. Not built.
+* *A weight's context from its scale* — coding a quant given how large
+  its block's scale is relative to the tensor's. 0.5 to 0.8 %.
+* *Coding a fine-tuned model against its base.* `kb-whisper-large` is a
+  fine-tune of whisper large-v3, the same 3.1 GB layout. 0.01 % of the
+  fp16 weights are identical, under 1 % share a high byte, and the
+  16-bit difference costs 15.2 to 15.7 bits a weight where a weight on
+  its own costs 14.5 to 14.8. Full fine-tuning moves every weight by
+  more than fp16's last bits; there is nothing to subtract.
+
+**Limits, as they stand.**
+
+* *Three readers.* ONNX and PyTorch pickles still go to the tensor
+  container, and so does a slice with no header.
+* *Streaming is the weight coder's.* A large file of any other kind is
+  still held in memory by its codec.
+* *Part sums replace the whole-file sum only on that streamed path*, and
+  only in `hz unpack`; everything else is verified as before.
+* *One core is still slow* next to zstd; the wall clock is won by parts
+  in parallel.
+* *Two real models and a third family.* Qwen3-8B, bge-m3 and three
+  whisper files were here; the eleven quantisations are all of bge-m3.
+  The formats are covered, the variety of models is not.
+* *Still no ZipNN comparison*, and the clock is still 2 GHz.
+
 ## 5. Correctness
 
 ### 5.1 Restoration

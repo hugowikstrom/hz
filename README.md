@@ -328,7 +328,7 @@ writes upstream's bytes.
 | `normal` | transforms on; zstd −19 or covering-dictionary xz by probe; opaque blocks settled by the two-step rule | `-4` .. `-6` |
 | `small` | plus DaVinci where it wins (in parallel 32 MiB shards, `davinci-p`, on blocks of 64 MiB and up), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
 | `gpu` | plus hzlz (GPU LZ77) in the probe | never — see the GPU section |
-| `modell` | GGUF files: the weight coder — static models per tensor and rANS, nothing else under it. Everything else: the tensor container, 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
+| `modell` | Model files (GGUF, safetensors, whisper ggml): the weight coder — static models per tensor and rANS, nothing else under it; a file of 256 MiB and up is streamed, never held in memory. Everything else: the tensor container, 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
 
 The difference between `normal` and `small` is time, not just codec
 choice: `small` pays for entire extra compressions to settle questions
@@ -362,42 +362,64 @@ The decoder restores fp16 weights at 531 MiB/s on one core and about
 1,170 MiB/s on all of them; token ids at 278 MiB/s a core. A whole model,
 `bge-m3-FP16.gguf`: 1,157,671,200 → 968,128,658 bytes, 82 s to pack,
 4.1 s to unpack. It is not the smallest archive hz can make — `small` is,
-by 0.6 % on fp16 and 10 % on token ids — and a file has to fit in memory.
+by 0.6 % on fp16 and 10 % on token ids — and a file has to fit in memory
+unless it is a model file, below.
 Report §4.7 has the times, what was tried and not built, and the limits.
 
-**A GGUF file gets a coder of its own.** The table above is on slices
-with no header. A whole model file goes to the weight coder instead,
-which reads the tensor table and codes each tensor itself — no LZ stage,
-no other packer underneath. Floats are coded by byte plane, the top plane
-given a scale class for its row and column; quantised tensors by the
-byte's place in its record, and in Q5_K and Q6_K a quant's low bits given
-its high bits. The tables are fitted when packing, so unpacking is a
-lookup and a multiply per byte.
+**A model file gets a coder of its own.** The table above is on slices
+with no header. A whole model file — GGUF, safetensors or whisper.cpp's
+ggml — goes to the weight coder instead, which reads the list of tensors
+and codes each tensor itself: no LZ stage, no other packer underneath.
+Floats are coded by byte plane, the top plane given a scale class for its
+row and column. Quantised tensors are coded by the byte's place in its
+record and by whatever else in the record that byte depends on — which
+the packer *measures* on the file's own records; no quantisation format
+is described in the code, so one that appears next year is modelled the
+day it appears. Rows and records that are exact copies of an earlier one
+are listed, not coded. The tables are fitted when packing, so unpacking
+is a lookup and a multiply per byte.
 
-| packer | bytes | ratio | pack | unpack | decoder alone |
-|:--|--:|--:|--:|--:|--:|
-| hz `modell` on `bge-m3-FP16.gguf` | **945 443 849** | 1.2245× | 12.6 s | 3.87 s | 0.82 s |
-| hz tensor container | 968 128 658 | 1.1958× | 64.3 s | 3.75 s | 0.95 s |
-| zstd −19 −−long | 1 042 321 315 | 1.1107× | 99.3 s | 2.76 s | — |
-| xz −9e | 1 013 983 508 | 1.1417× | 271.4 s | 12.18 s | — |
+| file | bytes | zstd −19 −−long | xz −9e | hz `modell` | hz saves | hz packs | hz restores | zstd packs | xz packs |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| `bge-m3-FP16.gguf` (fp16) | 1 157 671 200 | 1 042 321 315 | 1 013 983 508 | **945 450 585** | 18.33 % | 8.3 s | 1.84 s | 99 s | 271 s |
+| `Qwen3-8B-Q5_K_M.gguf` | 5 851 112 224 | 5 802 211 981 | 5 797 801 120 | **5 560 743 140** | 4.96 % | 34.3 s | 5.78 s | 350 s | 926 s |
+| `bge-m3-fp16.safetensors`¹ | 1 150 865 696 | 1 040 650 679 | 1 012 394 740 | **943 714 224** | 18.00 % | 5.3 s | 1.33 s | 98 s | 264 s |
+| `ggml-large-v3-turbo-q5_0.bin` | 574 041 195 | 517 857 476 | 512 948 932 | **509 746 549** | 11.20 % | 6.9 s | 0.70 s | 54 s | 150 s |
+| `ggml-kb-whisper-large-q5_0.bin` | 1 081 140 203 | 1 033 015 821 | 1 026 889 340 | **1 003 268 359** | 7.20 % | 10.9 s | 1.26 s | 91 s | 198 s |
+| `ggml-large-v3.bin` (fp16) | 3 095 033 483 | 2 833 367 480 | 2 743 824 260 | **2 587 936 036** | 16.38 % | 14.0 s | 2.50 s | 209 s | 534 s |
 
-| packer | bytes | ratio | pack | unpack | decoder alone |
-|:--|--:|--:|--:|--:|--:|
-| hz `modell` on 1 GiB of `Qwen3-8B-Q5_K_M.gguf` | **1 023 204 913** | 1.0494× | 9.3 s | 3.75 s | 1.17 s |
-| hz tensor container | 1 059 549 030 | 1.0134× | 37.1 s | 3.31 s | 0.70 s |
-| zstd −19 −−long | 1 059 512 556 | 1.0134× | 86.3 s | 0.95 s | — |
-| xz −9e | 1 061 840 688 | 1.0112× | 187.2 s | 2.76 s | — |
+¹ the fp16 tensors of the GGUF file, the same bytes in safetensors framing, written by a script here.
+
+Every hz archive was unpacked and compared bit for bit. "Restores" is the
+whole unpack — decode, checksum, write; zstd and xz decode the same files
+to `/dev/null` in 0.6–6.6 s and 5.6–14.4 s.
+
+A file of 256 MiB and up is never held in memory: it is packed from a map
+and unpacked straight into the file, each 16 MiB part carrying its own
+BLAKE2b sum. The 5.85 GB Qwen file above was packed with 2.4 GiB and
+unpacked with 0.8 GiB of memory, on a machine that could not have held it
+twice.
+
+Eleven quantisations of one model (bge-m3, made with `llama-quantize`),
+every archive unpacked and compared:
+
+| | Q2_K | Q3_K_M | Q4_0 | Q4_1 | Q4_K_M | Q5_0 | Q5_K_M | Q6_K | Q8_0 | IQ3_S | IQ4_XS |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| zstd −19 −−long, MB | 342.2 | 377.8 | 389.4 | 411.4 | 412.0 | 436.6 | 445.1 | 476.3 | 594.1 | 358.3 | 388.0 |
+| hz `modell`, MB | **326.6** | **362.5** | **372.7** | **389.1** | **396.0** | **416.1** | **426.5** | **456.5** | **574.3** | **343.7** | **374.8** |
 
 On the same 64 MiB of fp16, DaVinci needs 148 s to unpack 55 990 203
 bytes; this coder unpacks 55 275 683 in a fifth of a second. Neighbouring
 weights are independent, so a context mixer has nothing to mix — what a
 weight depends on is where it sits, and that is known in advance. Report
-§4.8 has the measurements behind each choice.
+§4.8 has the measurements behind each choice, §4.9 what was added since
+and what was tried and thrown away (an AVX2 decode loop, AVX2 BLAKE2b,
+coding a fine-tune against its base — all three lost).
 
 ```bash
 python3 corpus/build-modell.py --fp16 A.gguf --quant B.gguf   # the corpus
 python3 benchmark/modell.py                                   # the table
-python3 benchmark/weights.py A.gguf B.gguf:1024               # whole files
+python3 benchmark/weights.py A.gguf B.safetensors C.bin       # whole files
 ```
 
 ---
@@ -809,7 +831,7 @@ outside that boundary.
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 85 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 93 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

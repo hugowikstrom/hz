@@ -96,16 +96,33 @@ stored column by column \(em where that is smaller, which it is for
 records of many short fields and is not for records that are one long
 text. Lines are cut and rejoined at byte positions, never parsed and
 written again, so every byte of spacing and escaping survives.
-A GGUF file does not go into the tensor container at all. It goes to the
-weight coder, which reads the file's tensor table and codes every tensor
-itself, with no other packer underneath: floats by byte plane, the top
-plane given a scale class for its row and column; quantised tensors by
-the byte's place in its record, and for Q5_K and Q6_K the low bits of a
-quant given its high bits. The models are fitted when packing and shipped
-as tables, so unpacking is a table lookup per byte, and both directions
-run on every core. On an fp16 model it is 2 % smaller than the tensor
-container and packs five times faster; on a Q5_K_M model it removes
-close to 5 % where zstd and xz find about 1 %.
+A model file \(em GGUF, safetensors, or the ggml format whisper.cpp
+uses \(em does not go into the tensor container at all. It goes to the
+weight coder, which reads the file's list of tensors and codes every
+tensor itself, with no other packer underneath: floats by byte plane, the
+top plane given a scale class for its row and column; quantised tensors
+by the byte's place in its record, and by whatever else in the record
+that byte turns out to depend on. Nothing about the quantisation formats
+is written into the coder. It samples the records of each kind, measures
+which byte tells something about which, and keeps the dependencies that
+pay for their tables \(em so a format it has never seen is modelled the
+same way as one it has. Rows and records that are exact copies of an
+earlier one are listed, not coded. The models are fitted when packing and
+shipped as tables, so unpacking is a table lookup per byte, and both
+directions run on every core. On an fp16 model it is 2 % smaller than the
+tensor container and packs five times faster; on a Q5_K_M model it
+removes 5 % where zstd \-19 finds under 1 %.
+.PP
+A file of 256 MiB or more is a block of its own and is never held in
+memory whole: it is packed from a map of the file and unpacked straight
+into the file, a few parts at a time. Its checksum is computed beside the
+packing. Every 16 MiB part carries a BLAKE2b sum of its own, checked as
+the part is decoded, and
+.B hz unpack
+relies on those for such a file;
+.B hz \-t
+also computes the sum of the whole file and compares it with the
+register's.
 .TP
 .BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|weights|hzlz"
 Force one codec instead of probing. Exists for measurements, and for
@@ -217,10 +234,39 @@ Set to anything but 0 and mode
 packs JSON lines without splitting them into columns. For measuring the
 split, which is worth 17 % on short records and nothing on long ones.
 .TP
+.B HZ_ALONE_FROM
+A size in bytes: files at least that large are streamed as blocks of
+their own in mode
+.BR modell .
+The default is 256 MiB; the test suite sets it low to stream small files.
+.TP
 .B HZ_NO_LAYOUT
 Set to anything and the weight coder models a quantised record by the
-place of each byte alone, without giving a quant's low bits its high
-bits. For measuring what the layouts are worth.
+place of each byte alone, using none of the dependencies it learned. For
+measuring what they are worth.
+.TP
+.B HZ_NO_LEARN
+Set to anything and the weight coder does not look for dependencies at
+all, which also saves the time of looking.
+.TP
+.B HZ_NO_REPEATS
+Set to anything and the weight coder does not look for rows and records
+that repeat. For measuring: on whisper large-v3-turbo in Q5_0, where one
+block in twenty-five is a copy, the search is worth 2.4 %.
+.TP
+.B HZ_SUM_WHOLE
+Set to anything and
+.B hz unpack
+computes the whole-file checksum of a streamed model file as well as the
+sums of its parts, as
+.B hz \-t
+always does.
+.TP
+.B HZ_WTS_STAT
+Set to anything and the weight coder prints, per kind of part and tensor
+type, the bytes in and out.
+.B HZ_WTS_LEARNED
+prints the dependencies it learned.
 .TP
 .B HZ_NO_RANKS
 Set to anything but 0 and mode
