@@ -1551,7 +1551,8 @@ decoder was not timed apart from the write on this file.
 `zstd -19 --long=27 -T0` on the same file gives 41 729 279 849 bytes
 (−1.86 %) in 2 483 s, part of that time with the test suite running
 beside it: the weight coder's archive is 3.52 % smaller and was packed
-in a ninth of the time. `xz -9e` had not finished when this was written.
+in a ninth of the time. `xz -9e -T0` gives 41 821 459 220 bytes (−1.64 %)
+in 6 932 s, larger than zstd's and 25 times the weight coder's pack time.
 
 **The speed of the context mixers.** hzcm, DaVinci and Argus decode as
 slowly as they encode, and profiling DaVinci says why nothing local

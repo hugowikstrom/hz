@@ -481,7 +481,7 @@ and compared bit for bit. That unpack is 98 MiB/s where the 4.4 GB
 Mistral file restores at over 900: the file is larger than the machine's
 memory, and what was timed there is the disk taking 42 GB, not the
 decoder. `zstd -19 --long` makes 41 729 279 849 bytes of it (1.86 %) in
-41 minutes.
+41 minutes, `xz -9e` 41 821 459 220 (1.64 %) in 116.
 
 On the same 64 MiB of fp16, DaVinci needs 148 s to unpack 55 990 203
 bytes; this coder unpacks 55 275 683 in a fifth of a second. Neighbouring
