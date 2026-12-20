@@ -123,6 +123,10 @@ relies on those for such a file;
 .B hz \-t
 also computes the sum of the whole file and compares it with the
 register's.
+Token ids, JSON lines and other files in the tensor container are
+streamed the same way from 1 GiB, and a file that is stored as it is from
+256 MiB; those carry no sums per part, and the file's checksum is
+computed as it is written.
 .TP
 .BI \-\-codec " zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|weights|hzlz"
 Force one codec instead of probing. Exists for measurements, and for
@@ -239,6 +243,7 @@ A size in bytes: files at least that large are streamed as blocks of
 their own in mode
 .BR modell .
 The default is 256 MiB; the test suite sets it low to stream small files.
+The tensor container streams from four times this size.
 .TP
 .B HZ_NO_LAYOUT
 Set to anything and the weight coder models a quantised record by the

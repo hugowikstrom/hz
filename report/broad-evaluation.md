@@ -1404,6 +1404,30 @@ Q8_0) are tried two ways on every part, with one block as the record and
 with eight: the block is what repeats, and eight of them let a byte lean
 on the block next door, worth 0.24 % on Q8_0.
 
+**Training data larger than memory.** The tensor container of 4.7 — token
+ids, JSON lines, float arrays without a header — has independent chunks
+and a table of their lengths in front, so it streams the same way: the
+head written blank, the chunks a window at a time, the head again; and
+back, one window decoded while the previous is written and summed. A
+block that is stored as it is goes from the file's map to the archive
+and back with no copy in between. On 2.2 GB of token ids (fourteen
+copies of the 157 MB sample of 4.7, so the ratio means nothing and the
+memory does):
+
+| | time | peak memory |
+|:--|--:|--:|
+| packed, streamed, to 297 673 384 bytes | 274.6 s | 2.3 GiB |
+| unpacked, streamed | 4.8 s | 0.8 GiB |
+| unpacked, in memory | 6.2 s | 5.0 GiB |
+
+Streamed blocks are packed one after another, each on the cores it has
+work for, and this container's chunks are 32 or 128 MiB: six files of 50
+to 150 MB streamed took 301 s where side by side in memory they took
+157. So it streams from 1 GiB, four times the size at which a file
+becomes a block of its own, where the file alone keeps the cores busy.
+Its chunks carry no sums, so the file's checksum is computed as it is
+written — one thread, 2 s/GiB, and now the slowest thing in that unpack.
+
 **Tried and not kept, measured:**
 
 * *An AVX2 gather for the decode loop* — eight states stepped at once.
@@ -1433,8 +1457,9 @@ on the block next door, worth 0.24 % on Q8_0.
 
 * *Three readers.* ONNX and PyTorch pickles still go to the tensor
   container, and so does a slice with no header.
-* *Streaming is the weight coder's.* A large file of any other kind is
-  still held in memory by its codec.
+* *Streaming is for three kinds of block*: the weight coder's, the
+  tensor container's from 1 GiB, and stored ones. A large file that the
+  probe sends to a plain zstd frame is still held in memory.
 * *Part sums replace the whole-file sum only on that streamed path*, and
   only in `hz unpack`; everything else is verified as before.
 * *One core is still slow* next to zstd; the wall clock is won by parts

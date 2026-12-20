@@ -328,7 +328,7 @@ writes upstream's bytes.
 | `normal` | transforms on; zstd −19 or covering-dictionary xz by probe; opaque blocks settled by the two-step rule | `-4` .. `-6` |
 | `small` | plus DaVinci where it wins (in parallel 32 MiB shards, `davinci-p`, on blocks of 64 MiB and up), LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | **default** |
 | `gpu` | plus hzlz (GPU LZ77) in the probe | never — see the GPU section |
-| `modell` | Model files (GGUF, safetensors, whisper ggml): the weight coder — static models per tensor and rANS, nothing else under it; a file of 256 MiB and up is streamed, never held in memory. Everything else: the tensor container, 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
+| `modell` | Model files (GGUF, safetensors, whisper ggml): the weight coder — static models per tensor and rANS, nothing else under it; a file of 256 MiB and up is streamed, never held in memory. Everything else (streamed from 1 GiB): the tensor container, 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
 
 The difference between `normal` and `small` is time, not just codec
 choice: `small` pays for entire extra compressions to settle questions
@@ -399,7 +399,9 @@ A file of 256 MiB and up is never held in memory: it is packed from a map
 and unpacked straight into the file, each 16 MiB part carrying its own
 BLAKE2b sum. The 5.85 GB Qwen file above was packed with 2.4 GiB and
 unpacked with 0.8 GiB of memory, on a machine that could not have held it
-twice.
+twice. Training data in the tensor container streams the same way from
+1 GiB: 2.2 GB of token ids unpack in 4.8 s with 0.8 GiB of memory, where
+holding the file took 5.0 GiB.
 
 Eleven quantisations of one model (bge-m3, made with `llama-quantize`),
 every archive unpacked and compared:
@@ -832,7 +834,7 @@ outside that boundary.
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 94 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 98 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed
