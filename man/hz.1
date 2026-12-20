@@ -249,6 +249,12 @@ measuring what they are worth.
 Set to anything and the weight coder does not look for dependencies at
 all, which also saves the time of looking.
 .TP
+.B HZ_NO_PAIRS
+Set to anything and the weight coder gives a place in a record one
+source at most. For measuring the second: 2.7 % on a whisper model in
+Q5_0, where a byte holds halves of two numbers whose other halves lie in
+two different bytes.
+.TP
 .B HZ_NO_REPEATS
 Set to anything and the weight coder does not look for rows and records
 that repeat. For measuring: on whisper large-v3-turbo in Q5_0, where one

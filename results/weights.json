@@ -6,17 +6,17 @@
    {
     "packare": "hz modell (viktkodaren)",
     "byte": 945450585,
-    "packsek": 8.3,
-    "uppacksek": 1.84,
-    "avkodsek": 0.673,
+    "packsek": 7.7,
+    "uppacksek": 1.8,
+    "avkodsek": 0.657,
     "identisk": true
    },
    {
     "packare": "hz tensorbehållaren",
     "byte": 968128658,
-    "packsek": 63.5,
-    "uppacksek": 3.89,
-    "avkodsek": 0.975,
+    "packsek": 64.8,
+    "uppacksek": 4.06,
+    "avkodsek": 0.967,
     "identisk": true
    },
    {
@@ -43,18 +43,18 @@
   "rader": [
    {
     "packare": "hz modell (viktkodaren)",
-    "byte": 1015576472,
-    "packsek": 9.5,
-    "uppacksek": 2.08,
-    "avkodsek": 0.624,
+    "byte": 1015315531,
+    "packsek": 10.3,
+    "uppacksek": 1.58,
+    "avkodsek": 0.829,
     "identisk": true
    },
    {
     "packare": "hz tensorbehållaren",
     "byte": 1059549031,
-    "packsek": 34.2,
-    "uppacksek": 3.17,
-    "avkodsek": 0.637,
+    "packsek": 36.4,
+    "uppacksek": 3.29,
+    "avkodsek": 0.711,
     "identisk": true
    },
    {
@@ -81,10 +81,10 @@
   "rader": [
    {
     "packare": "hz modell (viktkodaren)",
-    "byte": 5560743140,
-    "packsek": 34.3,
-    "uppacksek": 5.78,
-    "avkodsek": 4.7,
+    "byte": 5560734762,
+    "packsek": 38.2,
+    "uppacksek": 6.1,
+    "avkodsek": 4.978,
     "identisk": true
    },
    {
@@ -111,18 +111,18 @@
   "rader": [
    {
     "packare": "hz modell (viktkodaren)",
-    "byte": 943714224,
-    "packsek": 5.3,
-    "uppacksek": 1.33,
-    "avkodsek": 0.686,
+    "byte": 943714220,
+    "packsek": 5.0,
+    "uppacksek": 1.15,
+    "avkodsek": 0.671,
     "identisk": true
    },
    {
     "packare": "hz tensorbehållaren",
-    "byte": 966188670,
-    "packsek": 65.0,
-    "uppacksek": 3.75,
-    "avkodsek": 0.994,
+    "byte": 966188667,
+    "packsek": 63.9,
+    "uppacksek": 3.78,
+    "avkodsek": 0.983,
     "identisk": true
    },
    {
@@ -149,18 +149,18 @@
   "rader": [
    {
     "packare": "hz modell (viktkodaren)",
-    "byte": 509746549,
-    "packsek": 6.9,
-    "uppacksek": 0.7,
-    "avkodsek": 0.32,
+    "byte": 496169345,
+    "packsek": 8.3,
+    "uppacksek": 0.74,
+    "avkodsek": 0.357,
     "identisk": true
    },
    {
     "packare": "hz tensorbehållaren",
     "byte": 516567571,
-    "packsek": 23.7,
-    "uppacksek": 1.77,
-    "avkodsek": 0.38,
+    "packsek": 23.9,
+    "uppacksek": 1.73,
+    "avkodsek": 0.391,
     "identisk": true
    },
    {
@@ -187,18 +187,18 @@
   "rader": [
    {
     "packare": "hz modell (viktkodaren)",
-    "byte": 1003268359,
-    "packsek": 10.9,
-    "uppacksek": 1.26,
-    "avkodsek": 0.526,
+    "byte": 976562248,
+    "packsek": 12.9,
+    "uppacksek": 1.19,
+    "avkodsek": 0.533,
     "identisk": true
    },
    {
     "packare": "hz tensorbehållaren",
-    "byte": 1032133309,
-    "packsek": 39.4,
-    "uppacksek": 3.31,
-    "avkodsek": 0.703,
+    "byte": 1032133306,
+    "packsek": 38.7,
+    "uppacksek": 3.48,
+    "avkodsek": 0.724,
     "identisk": true
    },
    {
@@ -226,9 +226,9 @@
    {
     "packare": "hz modell (viktkodaren)",
     "byte": 2587936036,
-    "packsek": 14.0,
-    "uppacksek": 2.5,
-    "avkodsek": 1.971,
+    "packsek": 14.2,
+    "uppacksek": 2.51,
+    "avkodsek": 1.886,
     "identisk": true
    },
    {

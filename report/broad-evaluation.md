@@ -1266,22 +1266,22 @@ had written down. Eleven quantisations of `bge-m3`, made here with
 
 | type | file | zstd −19 −−long | hz, 4.8's coder | hz now | of the file |
 |:--|--:|--:|--:|--:|--:|
-| Q2_K | 366 114 880 | 342 172 995 | 329 501 031 | **326 637 491** | 0.8922 |
-| Q3_K_M | 402 290 752 | 377 793 695 | 365 130 851 | **362 459 000** | 0.9010 |
+| Q2_K | 366 114 880 | 342 172 995 | 329 501 031 | **326 629 875** | 0.8922 |
+| Q3_K_M | 402 290 752 | 377 793 695 | 365 130 851 | **362 164 155** | 0.9003 |
 | Q4_0 | 421 558 336 | 389 440 223 | 373 287 227 | **372 655 501** | 0.8840 |
-| Q4_1 | 440 432 704 | 411 380 864 | 390 637 891 | **389 121 174** | 0.8835 |
-| Q4_K_M | 437 778 496 | 412 016 396 | 396 523 940 | **395 977 985** | 0.9045 |
-| Q5_0 | 459 307 072 | 436 626 688 | 422 245 499 | **416 115 937** | 0.9060 |
+| Q4_1 | 440 432 704 | 411 380 864 | 390 637 891 | **389 094 388** | 0.8834 |
+| Q4_K_M | 437 778 496 | 412 016 396 | 396 523 940 | **395 831 186** | 0.9042 |
+| Q5_0 | 459 307 072 | 436 626 688 | 422 245 499 | **410 308 978** | 0.8933 |
 | Q5_K_M | 467 662 912 | 445 066 836 | 427 071 389 | **426 514 643** | 0.9120 |
-| Q6_K | 499 415 104 | 476 309 005 | 457 389 278 | **456 495 939** | 0.9141 |
-| Q8_0 | 634 553 760 | 594 118 935 | 576 052 059 | **574 324 102** | 0.9051 |
+| Q6_K | 499 415 104 | 476 309 005 | 457 389 278 | **456 495 938** | 0.9141 |
+| Q8_0 | 634 553 760 | 594 118 935 | 576 052 059 | **574 324 625** | 0.9051 |
 | IQ3_S | 381 450 304 | 358 294 459 | — | **343 706 202** | 0.9011 |
 | IQ4_XS | 414 087 232 | 388 004 542 | 375 452 271 | **374 832 497** | 0.9052 |
 
 (The last column is of the whole file, metadata and vocabulary included.
 4.8's coder was not run on IQ3_S.) The gain over 4.8's coder is small
-where a layout had been written by hand and 1.5 % where it had not
-(Q5_0). The point is the other one: a format that appears next year is
+where a layout had been written by hand and 2.8 % where it had not
+(Q5_0, half of it from the second source described below). The point is the other one: a format that appears next year is
 modelled the day it appears.
 
 What the learner had to get right, each found by a file it lost on:
@@ -1308,11 +1308,11 @@ which 6 to 13 were free:
 
 | | bytes | pack | unpack | peak memory |
 |:--|--:|--:|--:|--:|
-| hz `modell` | **5 560 743 140** | 34.3 s | 5.78 s | 2.4 GiB packing, 0.8 unpacking |
+| hz `modell` | **5 560 734 762** | 38.2 s | 6.10 s | 2.4 GiB packing, 0.8 unpacking |
 | zstd −19 −−long, all threads | 5 802 211 981 | 349.6 s | 5.89 s to `/dev/null` | |
 | xz −9e, all threads | 5 797 801 120 | 926.1 s | 9.00 s to `/dev/null` | |
 
-4.96 % off a file zstd takes 0.84 % off, in a tenth of the time. (With
+4.96 % off a file zstd takes 0.84 % off, in a ninth of the time. (With
 the file out of the page cache the pack is 45 s; the disk reads it at
 that speed.)
 
@@ -1341,7 +1341,31 @@ lost to zstd under a byte split, because LZ can say it. So a part is
 first searched for rows or records that occurred earlier in it; where
 they come to half a percent they are listed — how many units on, how
 many back — and the model codes the rest (part kind 5). That file:
-522 494 963 bytes without, 509 746 549 with.
+522 494 963 bytes without, 509 746 549 with (both before the next
+paragraph's change).
+
+**Two sources.** Q5_0, whisper.cpp's usual quantisation, packs the low
+halves of two quants into one byte and their high bits into two
+different bytes of a bit field, so one source per place explained half
+of each nibble byte. Measured on four tensors of whisper large-v3-turbo:
+the nibble bytes cost 92.2–96.7 % of themselves given one high bit and
+85.5–93.5 % given both. The learner now tries bits of a second source
+for a place that has a first, to four bits in all, and a place with two
+takes part in the merging as if it read one byte made of those bits
+packed tight — so places that read different bits of different bytes can
+share tables, and the sixteen nibble bytes of a block come to a handful
+between them. In the stream the two folds simply add up to the context
+(part kind 6; kind 4 is still written where no place has two).
+
+It is not always better: on Q6_K the pairs stood in the way of tables
+the one-source places had shared, and the file grew 0.56 %. So a record
+size gets both layouts from one pass over the sample, and each part
+estimates both on its own histograms and tries the cheaper. With that,
+`ggml-large-v3-turbo-q5_0.bin` went from 509 746 549 to 496 169 345
+bytes (−2.66 %), `ggml-kb-whisper-large-q5_0.bin` from 1 003 268 359 to
+976 562 248 (−2.66 %), bge-m3 Q5_0 from 416 115 937 to 410 308 978
+(−1.40 %), and of the eleven quantisations none grew by more than 524
+bytes. Packing is about a fifth slower for it.
 
 **Three kinds of file.** The plan of a file — where its tensors are and
 what they hold — now comes from a GGUF tensor table, a safetensors JSON
@@ -1355,12 +1379,12 @@ were packed and unpacked: no crash, no hang, none not restored.
 
 | file | bytes | zstd −19 −−long | xz −9e | hz `modell` | hz saves | hz packs | hz restores | zstd packs | xz packs |
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| `bge-m3-FP16.gguf` (fp16) | 1 157 671 200 | 1 042 321 315 | 1 013 983 508 | **945 450 585** | 18.33 % | 8.3 s | 1.84 s | 99 s | 271 s |
-| `Qwen3-8B-Q5_K_M.gguf` | 5 851 112 224 | 5 802 211 981 | 5 797 801 120 | **5 560 743 140** | 4.96 % | 34.3 s | 5.78 s | 350 s | 926 s |
-| `bge-m3-fp16.safetensors`¹ | 1 150 865 696 | 1 040 650 679 | 1 012 394 740 | **943 714 224** | 18.00 % | 5.3 s | 1.33 s | 98 s | 264 s |
-| `ggml-large-v3-turbo-q5_0.bin` | 574 041 195 | 517 857 476 | 512 948 932 | **509 746 549** | 11.20 % | 6.9 s | 0.70 s | 54 s | 150 s |
-| `ggml-kb-whisper-large-q5_0.bin` | 1 081 140 203 | 1 033 015 821 | 1 026 889 340 | **1 003 268 359** | 7.20 % | 10.9 s | 1.26 s | 91 s | 198 s |
-| `ggml-large-v3.bin` (fp16) | 3 095 033 483 | 2 833 367 480 | 2 743 824 260 | **2 587 936 036** | 16.38 % | 14.0 s | 2.50 s | 209 s | 534 s |
+| `bge-m3-FP16.gguf` (fp16) | 1 157 671 200 | 1 042 321 315 | 1 013 983 508 | **945 450 585** | 18.33 % | 7.7 s | 1.80 s | 99 s | 271 s |
+| `Qwen3-8B-Q5_K_M.gguf` | 5 851 112 224 | 5 802 211 981 | 5 797 801 120 | **5 560 734 762** | 4.96 % | 38.2 s | 6.10 s | 350 s | 926 s |
+| `bge-m3-fp16.safetensors`¹ | 1 150 865 696 | 1 040 650 679 | 1 012 394 740 | **943 714 220** | 18.00 % | 5.0 s | 1.15 s | 98 s | 264 s |
+| `ggml-large-v3-turbo-q5_0.bin` | 574 041 195 | 517 857 476 | 512 948 932 | **496 169 345** | 13.57 % | 8.3 s | 0.74 s | 54 s | 150 s |
+| `ggml-kb-whisper-large-q5_0.bin` | 1 081 140 203 | 1 033 015 821 | 1 026 889 340 | **976 562 248** | 9.67 % | 12.9 s | 1.19 s | 91 s | 198 s |
+| `ggml-large-v3.bin` (fp16) | 3 095 033 483 | 2 833 367 480 | 2 743 824 260 | **2 587 936 036** | 16.38 % | 14.2 s | 2.51 s | 209 s | 534 s |
 
 ¹ the fp16 tensors of the GGUF file, the same bytes in safetensors framing, written by a script here.
 
@@ -1390,9 +1414,12 @@ on the block next door, worth 0.24 % on Q8_0.
   code, digest identical. BLAKE2b is 64-bit adds and rotates; four lanes
   of them do not beat one register file here. The part sums solved the
   problem the hash had instead.
-* *A second context byte per place.* Estimated on the samples at 0.3 to
-  0.8 % on the common formats and 3.5 % on Q5_0, for a decoder that
-  reads two bytes to pick a table. Not built.
+* *An ONNX reader.* The initializers of a Piper voice (62.6 MB of fp32)
+  were lifted into safetensors framing by a script: 52 594 015 bytes with
+  the weight coder against 53 012 468 in the tensor container, 0.8 %.
+  Half of an fp32 weight is mantissa noise that nothing codes. And the
+  37 voices on this machine share no weights with one another (0.9 % of
+  4 KiB blocks equal between two of the same size).
 * *A weight's context from its scale* — coding a quant given how large
   its block's scale is relative to the tensor's. 0.5 to 0.8 %.
 * *Coding a fine-tuned model against its base.* `kb-whisper-large` is a

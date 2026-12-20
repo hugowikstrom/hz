@@ -375,18 +375,19 @@ row and column. Quantised tensors are coded by the byte's place in its
 record and by whatever else in the record that byte depends on — which
 the packer *measures* on the file's own records; no quantisation format
 is described in the code, so one that appears next year is modelled the
-day it appears. Rows and records that are exact copies of an earlier one
-are listed, not coded. The tables are fitted when packing, so unpacking
+day it appears. A byte may lean on two others (Q5_0 keeps the high bits
+of the two quants in a nibble byte in two different places). Rows and
+records that are exact copies of an earlier one are listed, not coded. The tables are fitted when packing, so unpacking
 is a lookup and a multiply per byte.
 
 | file | bytes | zstd −19 −−long | xz −9e | hz `modell` | hz saves | hz packs | hz restores | zstd packs | xz packs |
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| `bge-m3-FP16.gguf` (fp16) | 1 157 671 200 | 1 042 321 315 | 1 013 983 508 | **945 450 585** | 18.33 % | 8.3 s | 1.84 s | 99 s | 271 s |
-| `Qwen3-8B-Q5_K_M.gguf` | 5 851 112 224 | 5 802 211 981 | 5 797 801 120 | **5 560 743 140** | 4.96 % | 34.3 s | 5.78 s | 350 s | 926 s |
-| `bge-m3-fp16.safetensors`¹ | 1 150 865 696 | 1 040 650 679 | 1 012 394 740 | **943 714 224** | 18.00 % | 5.3 s | 1.33 s | 98 s | 264 s |
-| `ggml-large-v3-turbo-q5_0.bin` | 574 041 195 | 517 857 476 | 512 948 932 | **509 746 549** | 11.20 % | 6.9 s | 0.70 s | 54 s | 150 s |
-| `ggml-kb-whisper-large-q5_0.bin` | 1 081 140 203 | 1 033 015 821 | 1 026 889 340 | **1 003 268 359** | 7.20 % | 10.9 s | 1.26 s | 91 s | 198 s |
-| `ggml-large-v3.bin` (fp16) | 3 095 033 483 | 2 833 367 480 | 2 743 824 260 | **2 587 936 036** | 16.38 % | 14.0 s | 2.50 s | 209 s | 534 s |
+| `bge-m3-FP16.gguf` (fp16) | 1 157 671 200 | 1 042 321 315 | 1 013 983 508 | **945 450 585** | 18.33 % | 7.7 s | 1.80 s | 99 s | 271 s |
+| `Qwen3-8B-Q5_K_M.gguf` | 5 851 112 224 | 5 802 211 981 | 5 797 801 120 | **5 560 734 762** | 4.96 % | 38.2 s | 6.10 s | 350 s | 926 s |
+| `bge-m3-fp16.safetensors`¹ | 1 150 865 696 | 1 040 650 679 | 1 012 394 740 | **943 714 220** | 18.00 % | 5.0 s | 1.15 s | 98 s | 264 s |
+| `ggml-large-v3-turbo-q5_0.bin` | 574 041 195 | 517 857 476 | 512 948 932 | **496 169 345** | 13.57 % | 8.3 s | 0.74 s | 54 s | 150 s |
+| `ggml-kb-whisper-large-q5_0.bin` | 1 081 140 203 | 1 033 015 821 | 1 026 889 340 | **976 562 248** | 9.67 % | 12.9 s | 1.19 s | 91 s | 198 s |
+| `ggml-large-v3.bin` (fp16) | 3 095 033 483 | 2 833 367 480 | 2 743 824 260 | **2 587 936 036** | 16.38 % | 14.2 s | 2.51 s | 209 s | 534 s |
 
 ¹ the fp16 tensors of the GGUF file, the same bytes in safetensors framing, written by a script here.
 
@@ -406,7 +407,7 @@ every archive unpacked and compared:
 | | Q2_K | Q3_K_M | Q4_0 | Q4_1 | Q4_K_M | Q5_0 | Q5_K_M | Q6_K | Q8_0 | IQ3_S | IQ4_XS |
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
 | zstd −19 −−long, MB | 342.2 | 377.8 | 389.4 | 411.4 | 412.0 | 436.6 | 445.1 | 476.3 | 594.1 | 358.3 | 388.0 |
-| hz `modell`, MB | **326.6** | **362.5** | **372.7** | **389.1** | **396.0** | **416.1** | **426.5** | **456.5** | **574.3** | **343.7** | **374.8** |
+| hz `modell`, MB | **326.6** | **362.2** | **372.7** | **389.1** | **395.8** | **410.3** | **426.5** | **456.5** | **574.3** | **343.7** | **374.8** |
 
 On the same 64 MiB of fp16, DaVinci needs 148 s to unpack 55 990 203
 bytes; this coder unpacks 55 275 683 in a fifth of a second. Neighbouring
@@ -831,7 +832,7 @@ outside that boundary.
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 93 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 94 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed
