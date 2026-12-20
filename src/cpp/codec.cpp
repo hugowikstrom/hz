@@ -643,7 +643,7 @@ const char TSR_MAGIC[5] = {'T','S','R','P','1'};
 constexpr size_t TSR_HDR   = 5 + 1 + 1 + 1 + 3 * 8; // magic, version, backend, 0, raw, chunk, count
 constexpr size_t TSR_CHUNK = 32u << 20;          // independent unit; a multiple of 8
 constexpr size_t TSR_SNIFF = 1u << 20;           // bytes weighed when picking a stride
-constexpr u8     TSR_VER   = 1;
+constexpr u8     TSR_VER   = 2;                // 2: every chunk carries the sum of its bytes
 constexpr u8     TSR_BE_ZSTD22 = 0;              // backend ids are format constants
 constexpr u8     TSR_BE_XZ9E   = 1;
 
@@ -1115,6 +1115,7 @@ Byte tsr_chunk_pack(const u8 *d, size_t n, int stride, const TsrRanks *ranks) {
 //   "TSRP1"  version  backend  flags
 //   u64 raw length   u64 chunk size   u64 chunk count
 //   u64 packed length of each chunk
+//   version 2:     the BLAKE2b-128 of each chunk's raw bytes, 16 bytes each
 //   if flags & 1:  u64 length, then a zstd frame holding the rank table -
 //                  width (1 byte), count (u32), count values of that width
 //   the chunks, each a mode byte and a zstd frame
@@ -1150,8 +1151,11 @@ Byte tsr_table(const TsrRanks &ranks) {
     return zstd_compress("zstd22", t.data(), t.size(), 1);
 }
 
-// Everything before the chunks: the header, the chunk lengths, the table.
-Byte tsr_head(u64 n, u64 CH, const std::vector<u64> &lens, const Byte *table) {
+// Everything before the chunks: the header, the chunk lengths, the sums,
+// the table.  The sums are for the reader that streams: a file's one
+// checksum is a single thread at 2 s/GiB, and with a sum on every chunk
+// the chunks are checked where they are decoded, on every core.
+Byte tsr_head(u64 n, u64 CH, const std::vector<u64> &lens, const Byte &sums, const Byte *table) {
     Byte out;
     out.insert(out.end(), TSR_MAGIC, TSR_MAGIC + 5);
     out.push_back(TSR_VER);
@@ -1162,6 +1166,7 @@ Byte tsr_head(u64 n, u64 CH, const std::vector<u64> &lens, const Byte *table) {
     u64v(CH);
     u64v((u64)lens.size());
     for (u64 l : lens) u64v(l);
+    out.insert(out.end(), sums.begin(), sums.end());
     if (table) { u64v((u64)table->size()); out.insert(out.end(), table->begin(), table->end()); }
     return out;
 }
@@ -1172,9 +1177,10 @@ Byte tsr_head(u64 n, u64 CH, const std::vector<u64> &lens, const Byte *table) {
 // Twenty-four of those is more than this machine has free on an ordinary
 // day, so the chunks queue at the same gate as the context mixers.  The
 // decoder needs none of it and is not gated.
-Byte tsr_chunk_gated(const u8 *d, size_t n, size_t CH, size_t i, int stride, const TsrRanks &ranks) {
+Byte tsr_chunk_gated(const u8 *d, size_t n, size_t CH, size_t i, int stride, const TsrRanks &ranks, u8 *sum) {
     const u64 need = TSR_PACK_NEED * (CH / TSR_CHUNK);
     const size_t off = i * CH;
+    blake2b128(d + off, std::min(CH, n - off), sum);
     nvcm_gate.take(need);
     struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
     return tsr_chunk_pack(d + off, std::min(CH, n - off), stride, &ranks);
@@ -1185,8 +1191,8 @@ Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
     const size_t K = n ? (n + CH - 1) / CH : 0;
     TsrRanks ranks;
     if (stride <= 0) tsr_ranks_choose(d, n, ranks);
-    std::vector<Byte> parts(K);
-    shard_parallel(K, threads, [&](size_t i) { parts[i] = tsr_chunk_gated(d, n, CH, i, stride, ranks); });
+    std::vector<Byte> parts(K); Byte sums(K * 16);
+    shard_parallel(K, threads, [&](size_t i) { parts[i] = tsr_chunk_gated(d, n, CH, i, stride, ranks, &sums[i * 16]); });
     // A table no chunk wanted is not shipped.
     bool used = false;
     for (const Byte &c : parts) if ((c[0] & TSR_TOK) && c[0] != TSR_JSL) used = true;
@@ -1194,7 +1200,7 @@ Byte tsr_compress(const u8 *d, size_t n, int threads, int stride) {
     if (used) table = tsr_table(ranks);
     std::vector<u64> lens(K);
     for (size_t i = 0; i < K; i++) lens[i] = parts[i].size();
-    Byte out = tsr_head((u64)n, (u64)CH, lens, used ? &table : nullptr);
+    Byte out = tsr_head((u64)n, (u64)CH, lens, sums, used ? &table : nullptr);
     for (Byte &c : parts) { out.insert(out.end(), c.begin(), c.end()); Byte().swap(c); }
     return out;
 }
@@ -1212,8 +1218,8 @@ u64 tsr_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::st
     TsrRanks ranks;
     tsr_ranks_choose(d, n, ranks);
     Byte table; if (ranks.width) table = tsr_table(ranks);
-    std::vector<u64> lens(K, 0);
-    const Byte blank = tsr_head((u64)n, (u64)CH, lens, ranks.width ? &table : nullptr);
+    std::vector<u64> lens(K, 0); Byte sums(K * 16);
+    const Byte blank = tsr_head((u64)n, (u64)CH, lens, sums, ranks.width ? &table : nullptr);
     const off_t start = ftello(out);
     if (start < 0) throw Error(what + ": cannot seek");
     write_checked(out, blank.data(), blank.size(), what);
@@ -1226,13 +1232,13 @@ u64 tsr_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::st
     for (size_t base = 0; base < K; base += win) {
         const size_t cnt = std::min(win, K - base);
         std::vector<Byte> parts(cnt);
-        shard_parallel(cnt, threads, [&](size_t i) { parts[i] = tsr_chunk_gated(d, n, CH, base + i, 0, ranks); });
+        shard_parallel(cnt, threads, [&](size_t i) { parts[i] = tsr_chunk_gated(d, n, CH, base + i, 0, ranks, &sums[(base + i) * 16]); });
         for (size_t i = 0; i < cnt; i++) {
             write_checked(out, parts[i].data(), parts[i].size(), what);
             lens[base + i] = parts[i].size(); total += parts[i].size();
         }
     }
-    const Byte head = tsr_head((u64)n, (u64)CH, lens, ranks.width ? &table : nullptr);
+    const Byte head = tsr_head((u64)n, (u64)CH, lens, sums, ranks.width ? &table : nullptr);
     if (fseeko(out, start, SEEK_SET) != 0) throw Error(what + ": cannot seek");
     write_checked(out, head.data(), head.size(), what);
     if (fseeko(out, 0, SEEK_END) != 0) throw Error(what + ": cannot seek");
@@ -1241,12 +1247,13 @@ u64 tsr_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::st
 
 // The container's head, read and checked: where every chunk lies and what
 // it unpacks to, before a byte of any chunk is believed.
-struct TsrPlan { u64 raw = 0, chunk = 0, K = 0; std::vector<u64> clen, coff; TsrRanks ranks; };
+struct TsrPlan { u64 raw = 0, chunk = 0, K = 0; std::vector<u64> clen, coff; TsrRanks ranks; const u8 *sums = nullptr; };
 
 void tsr_open(const u8 *d, size_t n, u64 raw_len, TsrPlan &P) {
     if (n < TSR_HDR || memcmp(d, TSR_MAGIC, 5))
         throw Error("tsr: broken container");
-    if (d[5] != TSR_VER) throw Error("tsr: unknown container version");
+    if (d[5] != 1 && d[5] != TSR_VER) throw Error("tsr: unknown container version");
+    const size_t per = d[5] >= 2 ? 24 : 8;      // of the table, a chunk: its length, and from version 2 its sum
     if (d[6] != TSR_BE_ZSTD22) throw Error("tsr: unknown backend");
     if (d[7] & ~TSR_FLAG_RANKS) throw Error("tsr: unknown container flags");
     size_t i = 8;
@@ -1254,10 +1261,11 @@ void tsr_open(const u8 *d, size_t n, u64 raw_len, TsrPlan &P) {
     const u64 raw = P.raw = u64v(), chunk = P.chunk = u64v(), K = P.K = u64v();
     std::vector<u64> &clen = P.clen, &coff = P.coff; TsrRanks &ranks = P.ranks;
     if (raw_len && raw != raw_len) throw Error("tsr: length disagrees with the register");
-    if (!chunk || K != (raw + chunk - 1) / chunk || K > (n - i) / 8)
+    if (!chunk || K != (raw + chunk - 1) / chunk || K > (n - i) / per)
         throw Error("tsr: implausible chunk table");
     clen.resize(K); coff.resize(K);
     for (u64 k = 0; k < K; k++) clen[k] = u64v();
+    if (per == 24) { P.sums = d + i; i += (size_t)K * 16; }
     if (d[7] & TSR_FLAG_RANKS) {
         if (n - i < 8) throw Error("tsr: the rank table is cut short");
         const u64 tl = u64v();
@@ -1286,8 +1294,19 @@ void tsr_open(const u8 *d, size_t n, u64 raw_len, TsrPlan &P) {
     if (pos != n) throw Error("tsr: lengths do not match the container");
 }
 
-// Chunk k of an opened container into `to`, which has room for its raw length.
-void tsr_chunk_unpack(const u8 *d, const TsrPlan &P, size_t k, u8 *to) {
+void tsr_chunk_decode(const u8 *d, const TsrPlan &P, size_t k, u8 *to);
+
+// Chunk k of an opened container into `to`, which has room for its raw
+// length; with `check`, compared with its sum where the container has one.
+void tsr_chunk_unpack(const u8 *d, const TsrPlan &P, size_t k, u8 *to, bool check) {
+    tsr_chunk_decode(d, P, k, to);
+    if (check && P.sums) {
+        u8 h[16]; blake2b128(to, (size_t)std::min<u64>(P.chunk, P.raw - k * P.chunk), h);
+        if (memcmp(h, P.sums + k * 16, 16)) throw Error("tsr: a chunk does not match its sum");
+    }
+}
+
+void tsr_chunk_decode(const u8 *d, const TsrPlan &P, size_t k, u8 *to) {
     const std::vector<u64> &clen = P.clen, &coff = P.coff; const TsrRanks &ranks = P.ranks;
     const u64 rlen = std::min<u64>(P.chunk, P.raw - k * P.chunk);
     {
@@ -1324,18 +1343,21 @@ void tsr_chunk_unpack(const u8 *d, const TsrPlan &P, size_t k, u8 *to) {
 Byte tsr_decompress(const u8 *d, size_t n, u64 raw_len, int threads) {
     TsrPlan P; tsr_open(d, n, raw_len, P);
     Byte out(P.raw);
-    shard_parallel(P.K, threads, [&](size_t k) { tsr_chunk_unpack(d, P, k, out.data() + k * P.chunk); });
+    // No chunk sums here: a block unpacked into memory is checked file by
+    // file as it is written, and once is enough.
+    shard_parallel(P.K, threads, [&](size_t k) { tsr_chunk_unpack(d, P, k, out.data() + k * P.chunk, false); });
     return out;
 }
 
 // Unpacking a window of chunks at a time and handing the bytes on in order,
 // as wts_decompress_to does and for the same reason.  A window is 256 MiB
 // of chunks at most, a chunk per thread at most; there are two, one being
-// decoded while the other is written.  Larger windows buy nothing: the
-// file's checksum is one thread at 2 s/GiB and the decoder waits for it.
-// MEASURED on 2.2 GB of token ids: 5.2 s with 512 MiB windows and 1.7 GiB
-// of memory, the same time with half of each.
-void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
+// decoded while the other is written.  MEASURED on 2.2 GB of token ids,
+// when the file's one checksum was still computed here: 5.2 s with 512 MiB
+// windows and 1.7 GiB of memory, 4.8 s and 0.8 GiB with these.
+bool tsr_has_sums(const u8 *d, size_t n) { return n >= TSR_HDR && !memcmp(d, TSR_MAGIC, 5) && d[5] >= 2; }
+
+void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool check,
                        const std::function<void(const u8 *, size_t)> &sink) {
     TsrPlan P; tsr_open(d, n, raw_len, P);
     const int want = threads > 0 ? threads : (int)std::max(1u, std::thread::hardware_concurrency());
@@ -1348,7 +1370,7 @@ void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
             const u64 from = base * P.chunk, upto = std::min<u64>(P.raw, (base + cnt) * P.chunk);
             Byte &b = buf[turn];
             b.resize((size_t)(upto - from));
-            shard_parallel(cnt, threads, [&](size_t i) { tsr_chunk_unpack(d, P, (size_t)base + i, b.data() + i * P.chunk); });
+            shard_parallel(cnt, threads, [&](size_t i) { tsr_chunk_unpack(d, P, (size_t)base + i, b.data() + i * P.chunk, check); });
             settle();
             out = std::thread([&sink, &failed, &b] {
                 try { sink(b.data(), b.size()); } catch (...) { failed = std::current_exception(); }

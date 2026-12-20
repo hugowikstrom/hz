@@ -57,11 +57,12 @@ void wts_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool che
                        const std::function<void(const u8 *, size_t)> &sink);
 bool wts_has_sums(const u8 *d, size_t n);
 int  wts_pack_threads(int threads);
-// The tensor container the same two ways.  Its chunks carry no sums, so
-// whoever takes the bytes from the sink sums the file.
+// The tensor container the same two ways.  From version 2 its chunks
+// carry sums too (tsr_has_sums), checked when `check` is set.
 u64  tsr_compress_to(const u8 *d, size_t n, int threads, FILE *out, const std::string &what);
-void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads,
+void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool check,
                        const std::function<void(const u8 *, size_t)> &sink);
+bool tsr_has_sums(const u8 *d, size_t n);
 
 constexpr size_t PROBE_BYTES = 4u << 20;
 
