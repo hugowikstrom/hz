@@ -22,15 +22,15 @@ arithmetic coding without touching a pixel — and lets every block choose
 its codec by probing instead of assuming. Everything is lossless and proven
 at pack time: whatever cannot be reproduced exactly is stored raw.
 
-![hyperZip vs the best established tool per corpus — smaller and faster on 7 of 9](report/img/dominance-table.png)
+![hyperZip vs the best established tool per corpus — smaller and faster on 6 of 9](report/img/dominance-table.png)
 
 *Per corpus the opponent is whichever of gzip, bzip2, zstd and xz made the smallest archive, timed on the same machine; winning means beating it on both axes at once.*
 
 Measured against the **best established tool per corpus** (whichever of
 gzip, bzip2, zstd and xz produced the smallest archive, with its own pack
-time on the same machine), hZ is **both smaller and faster on seven of nine
-corpora** — source code −0.57 % and 15 % faster than `xz -9e`, PNG −10.4 %
-and 18 % faster than `zstd -22`, logs −15.4 % and 79 % faster than
+time on the same machine), hZ is **both smaller and faster on six of nine
+corpora** — source code −0.50 % and 3 % faster than `xz -9e`, PNG −10.2 %
+and 10 % faster than `zstd -22`, logs −60.7 % and 50 % faster than
 `xz -9e` — and never meaningfully larger on the other three. The full
 evaluation, with every number regenerable from `results/*.json`:
 
@@ -332,9 +332,9 @@ still the single stream, and `--codec hzcm` always is.
 The shard size is now written in the container (`NVCMP2`, `DVZP2`,
 `AGZP2`), so it can change again without a format change. 2.1 reads
 every archive 2.0 wrote; 2.0 does not read a sharded block written by
-2.1. The result tables further down were measured with 2.0 and have not
-been run again: in mode `small` their sizes and times move as the three
-rows above do.
+2.1. The result tables further down carry mode `small` as 2.1 measured
+it on 2026-12-21; every other row is from 2026-12-18 on the same
+corpora.
 
 ### Argus: DaVinci with a parser, where the data has structure
 
@@ -529,7 +529,7 @@ never edit them by hand.
 | **hz fast** | 12.75 | 5.17× | −1.7 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 9.19 | 7.17× | −29.1 % | 47 s | 1 s | yes |
 | **hz normal** | 9.18 | 7.17× | −29.2 % | 47 s | 5 s | yes |
-| **hz small** | **7.03** | 9.37× | −45.8 % | 253 s | 206 s | yes |
+| **hz small** | **7.18** | 9.17× | −44.6 % | 90 s | 68 s | yes |
 
 ### Images (PNG) — 435.7 MiB in 4 634 files
 
@@ -546,7 +546,7 @@ never edit them by hand.
 | **hz fast** | 283.61 | 1.54× | −22.7 % | 2 s | 1 s | yes |
 | **hz, tricks off** | 261.00 | 1.67× | −28.9 % | 42 s | 1 s | yes |
 | **hz normal** | 224.34 | 1.94× | −38.9 % | 130 s | 8 s | yes |
-| **hz small** | **211.81** | 2.06× | −42.3 % | 267 s | 10 s | yes |
+| **hz small** | **214.67** | 2.03× | −41.5 % | 266 s | 11 s | yes |
 
 ### Photos (JPEG) — 25.1 MiB in 517 files
 
@@ -563,7 +563,7 @@ never edit them by hand.
 | **hz fast** | 25.10 | 1.00× | +0.3 % | 0 s | 0 s | yes |
 | **hz, tricks off** | 25.06 | 1.00× | +0.1 % | 3 s | 0 s | yes |
 | **hz normal** | 22.36 | 1.12× | −10.7 % | 3 s | 1 s | yes |
-| **hz small** | **22.35** | 1.12× | −10.7 % | 5 s | 2 s | yes |
+| **hz small** | **22.35** | 1.12× | −10.7 % | 4 s | 2 s | yes |
 
 ### Images (GIF) — 13.1 MiB in 12 files
 
@@ -597,7 +597,7 @@ never edit them by hand.
 | **hz fast** | 524.12 | 1.01× | +0.7 % | 3 s | 2 s | yes |
 | **hz, tricks off** | 513.61 | 1.03× | −1.4 % | 56 s | 2 s | yes |
 | **hz normal** | 513.62 | 1.03× | −1.4 % | 56 s | 2 s | yes |
-| **hz small** | 513.62 | 1.03× | −1.4 % | 56 s | 1 s | yes |
+| **hz small** | 513.62 | 1.03× | −1.4 % | 67 s | 3 s | yes |
 
 ### Archives (zip/tar.gz) — 1 242.7 MiB in 47 files
 
@@ -614,7 +614,7 @@ never edit them by hand.
 | **hz fast** | 1,179.92 | 1.05× | −3.6 % | 8 s | 6 s | yes |
 | **hz, tricks off** | 1,225.33 | 1.01× | +0.1 % | 10 s | 6 s | yes |
 | **hz normal** | 1,162.43 | 1.07× | −5.1 % | 11 s | 6 s | yes |
-| **hz small** | **1,082.45** | 1.15× | −11.6 % | 1150 s | 48 s | yes |
+| **hz small** | **1,082.45** | 1.15× | −11.6 % | 1197 s | 48 s | yes |
 
 ### Log files — 1 039.6 MiB in 36 files
 
@@ -631,7 +631,7 @@ never edit them by hand.
 | **hz fast** | 89.79 | 11.58× | +0.0 % | 8 s | 7 s | yes |
 | **hz, tricks off** | 40.66 | 25.57× | −54.7 % | 7400 s | 12 s | yes |
 | **hz normal** | 40.66 | 25.57× | −54.7 % | 5684 s | 11 s | yes |
-| **hz small** | **14.89** | 69.81× | −83.4 % | 594 s | 546 s | yes |
+| **hz small** | **16.01** | 64.92× | −82.2 % | 659 s | 648 s | yes |
 
 ### Mixed project tree (symbios-3d) — 1 814.4 MiB in 15 139 files
 
@@ -664,7 +664,7 @@ never edit them by hand.
 | **hz fast** | 63.17 | 3.20× | +0.0 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 46.14 | 4.38× | −26.9 % | 93 s | 3 s | yes |
 | **hz normal** | 46.14 | 4.38× | −26.9 % | 92 s | 2 s | yes |
-| **hz small** | **38.05** | 5.31× | −39.7 % | 259 s | 212 s | yes |
+| **hz small** | **38.21** | 5.29× | −39.5 % | 164 s | 121 s | yes |
 
 ### enwik8 (standard corpus) — 95.4 MiB in 1 files
 
@@ -681,37 +681,42 @@ never edit them by hand.
 | **hz fast** | 33.80 | 2.82× | +0.0 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 23.59 | 4.04× | −30.2 % | 124 s | 2 s | yes |
 | **hz normal** | 23.59 | 4.04× | −30.2 % | 126 s | 2 s | yes |
-| **hz small** | **19.68** | 4.85× | −41.8 % | 189 s | 145 s | yes |
+| **hz small** | **20.51** | 4.65× | −39.3 % | 104 s | 55 s | yes |
 
 <!-- SLUT TABELLER -->
 
-### Smaller AND faster: seven of nine corpora
+### Smaller AND faster: six of nine corpora
 
 Harder than either column alone: does hZ beat the **same** opponent on
-both axes at once? (`python3 experiment/dominance.py`)
+both axes at once? (`python3 experiment/dominance.py`, hz 2.1, measured
+2026-12-21; the established packers' rows are from 2026-12-18 on the same
+corpora.)
 
 ```
 corpus     best established                 bytes    sec | hz               bytes    sec | outcome
-kod        tar.xz -9e                   8 629 516     47 | normal       8 580 323     40 | DOMINATES (-0.57 % size, -15 % time)
-png        tar.zst -22 --ultra        257 132 369    156 | normal     230 452 176    127 | DOMINATES (-10.38 % size, -18 % time)
-foto       tar.bz2 -9                 424 611 032     57 | normal     361 834 581     48 | DOMINATES (-14.78 % size, -16 % time)
-gif        tar.zst -22 --ultra         14 867 185      5 | liten       14 864 575      6 | smaller, but slower (-0.02 % size, +20 % time)
-film       tar.zst -19 --long         557 861 782     57 | normal     557 880 433     56 | faster, but larger (+0.00 % size, -0 % time)
-arkiv      tar.zst -22 --ultra        254 567 277    154 | normal     254 287 214    153 | DOMINATES (-0.11 % size, -1 % time)
-logg       tar.xz -9e                  12 419 456    897 | liten       10 724 600     73 | DOMINATES (-13.65 % size, -92 % time)
-silesia    tar.xz -9e                  48 408 228    158 | liten       45 741 795     94 | DOMINATES (-5.51 % size, -40 % time)
-enwik8     tar.xz -9e                  24 831 492    121 | liten       21 821 216     50 | DOMINATES (-12.12 % size, -59 % time)
+kod        tar.xz -9e                   9 672 348     48 | normal       9 624 447     47 | DOMINATES (-0.50 % size, -3 % time)
+png        tar.zst -22 --ultra        261 952 621    144 | normal     235 235 738    130 | DOMINATES (-10.20 % size, -10 % time)
+foto       tar.zst -22 --ultra         26 122 192      7 | liten       23 437 604      4 | DOMINATES (-10.28 % size, -41 % time)
+gif        tar.zst -22 --ultra          3 719 184      1 | snabb        3 719 843      0 | faster, but larger (+0.02 % size, -96 % time)
+film       tar.zst -22 --ultra        538 519 656    253 | normal     538 572 362     56 | faster, but larger (+0.01 % size, -78 % time)
+arkiv      tar.zst -22 --ultra      1 139 605 520    365 | liten    1 135 031 099   1197 | smaller, but slower (-0.40 % size, +228 % time)
+logg       tar.xz -9e                  42 728 236   1322 | liten       16 790 577    659 | DOMINATES (-60.70 % size, -50 % time)
+silesia    tar.xz -9e                  48 408 228    154 | normal      48 380 400     92 | DOMINATES (-0.06 % size, -40 % time)
+enwik8     tar.xz -9e                  24 832 100    118 | liten       21 508 503    104 | DOMINATES (-13.38 % size, -12 % time)
 
-dominates on 7 of 9 corpora
+dominates on 6 of 9 corpora
 ```
 
-The two that do not dominate are the two with nothing to win: gif and
-film are already entropy-coded (0.02 % and 0.00 % available). enwik8 used
-to sit with them — a single 95 MB file fills one block, so nothing could
-be parallelized — until hzcm-p split the block into independent shards:
-pack 129 to 50 s, unpack 132 to 43 s, and the corpus flipped to
-dominated. The boundary runs not between data types but between
-exploitable structure and none.
+The three that do not dominate have next to nothing to win: gif and film
+are already entropy-coded (0.02 % and 0.01 % from the best), and the
+archive corpus gives up its last 0.40 % only to an extra LZMA pass that
+takes three times `zstd -22`'s time. enwik8 came back in 2.1: one text
+file fills one block, and the 8 MiB shards pack it in 104 s where 2.0
+took 189 s and `xz -9e` takes 118 — for 4.2 % of size. The same shards
+cost the log corpus 7.5 % (16 790 577 bytes against 15 615 228) and
+bought it nothing, because its one block of 964 MiB already had more
+shards than the memory gate lets run; it still dominates by a wide
+margin, but that is 2.1's worst trade and the first thing to fix.
 
 ### And then reality
 

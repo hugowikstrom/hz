@@ -15,7 +15,7 @@ corpora.**
 *2026-11-16 · Ryzen AI 9 HX 470 (24 threads), 28 GiB RAM, NVMe ·
 source code, measurement data, and this report: <https://github.com/hugowikstrom/hz> ·
 every figure is generated from `results/*.json` and can be reproduced per appendix A ·
-last revised 2026-12-20 for hz 2.1 (sections 4.7 to 4.10); the corpus tables of section 3 are those of 2.0*
+last revised 2026-12-21 for hz 2.1: mode `liten` measured again on all nine corpora, sections 4.7 to 4.10 added; the thread sweep of 3.10 and the analyses of section 4.1 to 4.6 are those of 2.0*
 
 ## Abstract
 
@@ -39,8 +39,8 @@ In summary:
 
 | observation | measured | reference |
 |:--|--:|:--|
-| log files, ratio | **69.8×** (14.89 of 1,039.6 MiB) | xz −9e: 25.5× |
-| log files, vs. best classical | **−63.5 %** | vs. xz −9e |
+| log files, ratio | **64.9×** (16.01 of 1,039.6 MiB) | xz −9e: 25.5× |
+| log files, vs. best classical | **−60.7 %** | vs. xz −9e |
 | Silesia, hzcm (single thread) | **1.677 bits/byte** | xz −9e: 1.829 |
 | enwik8, hzcm (single thread) | **1.713 bits/byte** | xz −9e: 1.986 |
 | video, all compressors | within 1 % of raw size | expected: already coded |
@@ -173,15 +173,15 @@ corpus. Negative values denote smaller archives.
 
 | corpus | raw MiB | current MiB | best classical MiB | best hz MiB | vs. current | vs. best classical | pack time hz/classical |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Source code | 66 | 13.0 | 9.2 (xz -9e) | 7.0 (liten) | −45.8 % | −23.8 % | 253 / 48 s |
-| Images (PNG) | 436 | 367.0 | 249.8 (zst -22) | 211.8 (liten) | −42.3 % | −15.2 % | 267 / 144 s |
-| Photos (JPEG) | 25 | 25.0 | 24.9 (zst -22) | 22.4 (liten) | −10.7 % | −10.3 % | 5 / 7 s |
+| Source code | 66 | 13.0 | 9.2 (xz -9e) | 7.2 (liten) | −44.6 % | −22.2 % | 90 / 48 s |
+| Images (PNG) | 436 | 367.0 | 249.8 (zst -22) | 214.7 (liten) | −41.5 % | −14.1 % | 266 / 144 s |
+| Photos (JPEG) | 25 | 25.0 | 24.9 (zst -22) | 22.4 (liten) | −10.7 % | −10.3 % | 4 / 7 s |
 | Images (GIF) | 13 | 13.1 | 3.5 (zst -22) | 3.5 (snabb) | −72.9 % | +0.0 % | 0 / 1 s |
 | Video (h264 and VP9) | 529 | 520.7 | 513.6 (zst -22) | 513.6 (normal) | −1.4 % | +0.0 % | 56 / 253 s |
-| Archives (zip and tar.gz) | 1,243 | 1,224.6 | 1,086.8 (zst -22) | 1,082.5 (liten) | −11.6 % | −0.4 % | 1150 / 365 s |
-| Log files | 1,040 | 89.8 | 40.7 (xz -9e) | 14.9 (liten) | −83.4 % | −63.5 % | 594 / 1322 s |
-| Silesia (archive level) | 202 | 63.1 | 46.2 (xz -9e) | 38.1 (liten) | −39.7 % | −17.6 % | 259 / 154 s |
-| enwik8 (archive level) | 95 | 33.8 | 23.7 (xz -9e) | 19.7 (liten) | −41.8 % | −16.9 % | 189 / 118 s |
+| Archives (zip and tar.gz) | 1,243 | 1,224.6 | 1,086.8 (zst -22) | 1,082.5 (liten) | −11.6 % | −0.4 % | 1197 / 365 s |
+| Log files | 1,040 | 89.8 | 40.7 (xz -9e) | 16.0 (liten) | −82.2 % | −60.7 % | 659 / 1322 s |
+| Silesia (archive level) | 202 | 63.1 | 46.2 (xz -9e) | 38.2 (liten) | −39.5 % | −17.2 % | 164 / 154 s |
+| enwik8 (archive level) | 95 | 33.8 | 23.7 (xz -9e) | 20.5 (liten) | −39.3 % | −13.4 % | 104 / 118 s |
 
 <!-- SLUT ÖVERSIKT -->
 
@@ -212,7 +212,7 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 | **hz snabb** | 12.7 | 283.6 | 25.1 | 3.5 | 524.1 | 1,179.9 | 89.8 | 63.2 | 33.8 |
 | **hz utan knep** | 9.2 | 261.0 | 25.1 | 3.5 | 513.6 | 1,225.3 | 40.7 | 46.1 | 23.6 |
 | **hz normal** | 9.2 | 224.3 | 22.4 | 3.5 | 513.6 | 1,162.4 | 40.7 | 46.1 | 23.6 |
-| **hz liten** | **7.0** | **211.8** | **22.4** | 3.5 | 513.6 | **1,082.5** | **14.9** | **38.1** | **19.7** |
+| **hz liten** | **7.2** | **214.7** | **22.4** | 3.5 | 513.6 | **1,082.5** | **16.0** | **38.2** | **20.5** |
 
 *MiB per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
@@ -231,7 +231,7 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 | **hz snabb** | 1 | 2 | 0 | 0 | 3 | 8 | 8 | 1 | 1 |
 | **hz utan knep** | 47 | 42 | 3 | 1 | 56 | 10 | 7400 | 93 | 124 |
 | **hz normal** | 47 | 130 | 3 | 1 | 56 | 11 | 5684 | 92 | 126 |
-| **hz liten** | 253 | 267 | 5 | 1 | 56 | 1150 | 594 | 259 | 189 |
+| **hz liten** | 90 | 266 | 4 | 1 | 67 | 1197 | 659 | 164 | 104 |
 
 *s per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
@@ -250,7 +250,7 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 | **hz snabb** | 1 | 1 | 0 | 0 | 2 | 6 | 7 | 1 | 1 |
 | **hz utan knep** | 1 | 1 | 0 | 0 | 2 | 6 | 12 | 3 | 2 |
 | **hz normal** | 5 | 8 | 1 | 0 | 2 | 6 | 11 | 2 | 2 |
-| **hz liten** | 206 | 10 | 2 | 0 | 1 | 48 | 546 | 212 | 145 |
+| **hz liten** | 68 | 11 | 2 | 0 | 3 | 48 | 648 | 121 | 55 |
 
 *s per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
@@ -295,7 +295,7 @@ Complete series per corpus. *vs. current* is the size change relative to
 | **hz snabb** | 524.12 | 1.01× | +0.7 % | 3 s | 2 s | yes |
 | **hz utan knep** | 513.61 | 1.03× | −1.4 % | 56 s | 2 s | yes |
 | **hz normal** | 513.62 | 1.03× | −1.4 % | 56 s | 2 s | yes |
-| **hz liten** | 513.62 | 1.03× | −1.4 % | 56 s | 1 s | yes |
+| **hz liten** | 513.62 | 1.03× | −1.4 % | 67 s | 3 s | yes |
 
 ### Archives (zip and tar.gz) — 1,242.7 MiB in 47 files
 
@@ -312,7 +312,7 @@ Complete series per corpus. *vs. current* is the size change relative to
 | **hz snabb** | 1,179.92 | 1.05× | −3.6 % | 8 s | 6 s | yes |
 | **hz utan knep** | 1,225.33 | 1.01× | +0.1 % | 10 s | 6 s | yes |
 | **hz normal** | 1,162.43 | 1.07× | −5.1 % | 11 s | 6 s | yes |
-| **hz liten** | **1,082.45** | 1.15× | −11.6 % | 1150 s | 48 s | yes |
+| **hz liten** | **1,082.45** | 1.15× | −11.6 % | 1197 s | 48 s | yes |
 
 ### Log files — 1,039.6 MiB in 36 files
 
@@ -329,7 +329,7 @@ Complete series per corpus. *vs. current* is the size change relative to
 | **hz snabb** | 89.79 | 11.58× | +0.0 % | 8 s | 7 s | yes |
 | **hz utan knep** | 40.66 | 25.57× | −54.7 % | 7400 s | 12 s | yes |
 | **hz normal** | 40.66 | 25.57× | −54.7 % | 5684 s | 11 s | yes |
-| **hz liten** | **14.89** | 69.81× | −83.4 % | 594 s | 546 s | yes |
+| **hz liten** | **16.01** | 64.92× | −82.2 % | 659 s | 648 s | yes |
 
 <!-- SLUT TABELLER -->
 
@@ -419,15 +419,15 @@ therefore reports MiB/s of raw data through the wall clock.
 
 | corpus | hz normal pack | hz normal unpack | hz liten pack | hz liten unpack | zstd -3 pack | zstd -19 pack | xz -9e pack |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Source code | 1.4 | 14 | 0.3 | 0.3 | 387 | 2.0 | 1.4 |
-| Images (PNG) | 3.4 | 53 | 1.6 | 42 | 908 | 12 | 3.8 |
-| Photos (JPEG) | 9.4 | 29 | 5.3 | 16 | 314 | 2.6 | 2.1 |
-| Images (GIF) | 22 | >2,000 | 21 | >2,000 | 218 | 18 | 5.0 |
-| Video (h264 and VP9) | 9.4 | 329 | 9.4 | 360 | 1,176 | 9.8 | 3.6 |
-| Archives (zip and tar.gz) | 115 | 193 | 1.1 | 26 | 1,308 | 13 | 4.8 |
-| Log files | 0.2 | 96 | 1.7 | 1.9 | 1,890 | 4.9 | 0.8 |
-| Silesia (archive level) | 2.2 | 81 | 0.8 | 1.0 | 632 | 3.3 | 1.3 |
-| enwik8 (archive level) | 0.8 | 48 | 0.5 | 0.7 | 502 | 1.6 | 0.8 |
+| Source code | 1.4 | 14 | 0.7 | 1.0 | 387 | 2.0 | 1.4 |
+| Images (PNG) | 3.4 | 53 | 1.6 | 41 | 908 | 12 | 3.8 |
+| Photos (JPEG) | 9.4 | 29 | 6.1 | 14 | 314 | 2.6 | 2.1 |
+| Images (GIF) | 22 | >2,000 | 19 | >2,000 | 218 | 18 | 5.0 |
+| Video (h264 and VP9) | 9.4 | 329 | 7.9 | 177 | 1,176 | 9.8 | 3.6 |
+| Archives (zip and tar.gz) | 115 | 193 | 1.0 | 26 | 1,308 | 13 | 4.8 |
+| Log files | 0.2 | 96 | 1.6 | 1.6 | 1,890 | 4.9 | 0.8 |
+| Silesia (archive level) | 2.2 | 81 | 1.2 | 1.7 | 632 | 3.3 | 1.3 |
+| enwik8 (archive level) | 0.8 | 48 | 0.9 | 1.7 | 502 | 1.6 | 0.8 |
 
 *MiB per second, raw data through the wall clock.*
 
@@ -559,15 +559,15 @@ of hz's modes the smallest of those that dominate is counted.
 corpus     best established                 bytes    sec | hz               bytes    sec | outcome
 kod        tar.xz -9e                   9 672 348     48 | normal       9 624 447     47 | DOMINATES (-0.50 % size, -3 % time)
 png        tar.zst -22 --ultra        261 952 621    144 | normal     235 235 738    130 | DOMINATES (-10.20 % size, -10 % time)
-foto       tar.zst -22 --ultra         26 122 192      7 | liten       23 437 448      5 | DOMINATES (-10.28 % size, -32 % time)
+foto       tar.zst -22 --ultra         26 122 192      7 | liten       23 437 604      4 | DOMINATES (-10.28 % size, -41 % time)
 gif        tar.zst -22 --ultra          3 719 184      1 | snabb        3 719 843      0 | faster, but larger (+0.02 % size, -96 % time)
 film       tar.zst -22 --ultra        538 519 656    253 | normal     538 572 362     56 | faster, but larger (+0.01 % size, -78 % time)
-arkiv      tar.zst -22 --ultra      1 139 605 520    365 | liten    1 135 031 099   1150 | smaller, but slower (-0.40 % size, +215 % time)
-logg       tar.xz -9e                  42 728 236   1322 | liten       15 615 228    594 | DOMINATES (-63.45 % size, -55 % time)
+arkiv      tar.zst -22 --ultra      1 139 605 520    365 | liten    1 135 031 099   1197 | smaller, but slower (-0.40 % size, +228 % time)
+logg       tar.xz -9e                  42 728 236   1322 | liten       16 790 577    659 | DOMINATES (-60.70 % size, -50 % time)
 silesia    tar.xz -9e                  48 408 228    154 | normal      48 380 400     92 | DOMINATES (-0.06 % size, -40 % time)
-enwik8     tar.xz -9e                  24 832 100    118 | liten       20 637 405    189 | smaller, but slower (-16.89 % size, +60 % time)
+enwik8     tar.xz -9e                  24 832 100    118 | liten       21 508 503    104 | DOMINATES (-13.38 % size, -12 % time)
 
-dominates on 5 of 9 corpora
+dominates on 6 of 9 corpora
 ```
 
 
@@ -575,27 +575,27 @@ dominates on 5 of 9 corpora
 3.10 shows what that configuration is worth in cores — a tool that
 cannot use more of them does not get credit for leaving them idle.*
 
-*The count is five of nine, against seven of nine in the previous run,
-and the two corpora that moved are worth naming rather than averaging
-away. On `arkiv` mode `liten` is 0.40 % smaller than `zstd -22` but takes
-1,150 s against its 365 s; on `enwik8` it is 16.89 % smaller and takes
-189 s against `xz -9e`'s 118 s. Both were dominations before, and both are
-now trades: a mode that asks three context mixers for a verdict spends the
-time to ask, and where the answer was already close that time is the whole
-difference between "dominates" and "smaller, but slower".*
+*hz's rows for mode `liten` were measured again with 2.1 on 2026-12-21;
+the corpora are byte for byte those of the 2026-12-18 run, from which
+every other row stands. The count is six of nine, against five with 2.0,
+and the corpus that moved is `enwik8`: 8 MiB shards pack it in 104 s
+where 2.0 took 189 s and `xz -9e` takes 118 s, at 21 508 503 bytes
+against 20 637 405. `arkiv` remains a trade — 0.40 % smaller than
+`zstd -22` for three times its time.*
 
-*The two runs are not otherwise comparable, and the reader should not read
-the drop as a regression. Seven of these nine corpora were rebuilt between
-the runs — `arkiv` went from 392 to 1,243 MiB of different archives, `foto`
-from 409 to 25 MiB, `logg` from 238 to 1,040 MiB — so their before and
-after describe different data, not different packers. Only `silesia` is
-byte-for-byte the same corpus in both runs, and there the ladder is worth
-4.633× against 5.312×, a 14.7 % better ratio. That single number is the
-only clean before-and-after in this table.*
+*The same change cost the log corpus 7.5 % — 16 790 577 bytes against
+15 615 228 — and bought it nothing: 659 s to pack and 648 s to unpack
+against 594 s and 546 s. Its text is one block of 964 MiB, which 2.0
+already cut into thirty shards, more than the memory gate lets run at
+once, so smaller shards only gave each stream less to learn from. The
+2.1 times were also taken on a machine out of swap, which the 2.0 times
+were not. PNG is 1.35 % larger in mode `liten` for the same reason and
+the same lack of gain. Section 4.10 has the mechanism; a shard size
+that follows the block's size is the remedy and is not in 2.1.*
 
 <!-- SLUT DOMINANS -->
 
-![Dominance per corpus: smaller and faster on 5 of 9](img/dominance-table.png)
+![Dominance per corpus: smaller and faster on 6 of 9](img/dominance-table.png)
 
 *Dominance per corpus: hz against the smallest established packer, on size and time at once.*
 
@@ -603,10 +603,9 @@ The pattern is not random. hz dominates where there is structure to exploit
 — source code, logs, photographs, images, mixed trees — and falls short on
 TIME, never on size, where there is nothing to exploit: film and gif are
 already entropy-coded, the archive corpus needs an entire extra LZMA pass for
-its last percent, and enwik8 is a single text file where neither
-deduplication, sorting nor transforms have anything to contribute and hz's
-five sweeps over the data (README, "The floor is not the codec") become pure
-cost.
+its last percent. enwik8, a single text file where neither
+deduplication, sorting nor transforms have anything to contribute, was on
+that list until 2.1 cut its one block into shards.
 
 The boundary therefore does not run between data types but between
 *exploitable structure and none*: the same conclusion as H1, but measured on
@@ -678,7 +677,9 @@ comparison is like for like.
 
 ### 4.1 Log data: compressor choice dominates
 
-The log corpus exhibits the evaluation's highest ratio, 69.8×, and the
+The log corpus exhibits the evaluation's highest ratio, 64.9× with 2.1
+(69.8× with 2.0, whose larger shards suit one block of 964 MiB better —
+section 3.9), and the
 source can be isolated through the mode comparison: `normal` and `liten`
 differ only in whether the context mixers participate in the codec probe.
 
@@ -686,6 +687,10 @@ differ only in whether the context mixers participate in the codec probe.
 |:--|--:|--:|:--|
 | `normal` | 40.66 MiB | 5,684 s | codec probe zstd/xz |
 | `liten` | **14.89 MiB** | **594 s** | the three context mixers added |
+
+The table, the register below and the factors drawn from them are the 2.0
+measurement, kept because the analysis is about the choice of codec, which
+2.1 does not change. With 2.1 the `liten` row is 16.01 MiB in 659 s.
 
 Argus won the probe for every text block, which the archive register
 confirms — two blocks, both `argus-p`:
@@ -1659,9 +1664,9 @@ length, shard size, the streams' lengths, the streams. The reader refuses
 a shard size outside 64 KiB to 256 MiB and a count that does not follow
 from length and size. Version 1 containers are still read, and the test
 suite writes one with `HZ_SHARD_V1` to prove it; a 2.0 binary does not
-read version 2. The corpus tables of section 3 were measured with 2.0
-and have not been run again — in mode `small` they move as the three
-rows above.
+read version 2. The corpus tables of section 3 carry mode `liten` as
+2.1 measured it on 2026-12-21 (section 3.9 says what moved); the thread
+sweep of 3.10 is still 2.0's.
 
 ## 5. Correctness
 

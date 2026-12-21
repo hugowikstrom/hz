@@ -156,16 +156,16 @@
   "nvz liten": {
    "packare": "nvz liten",
    "byte": 3719843,
-   "packsek": 0.61,
-   "uppacksek": 0.04,
+   "packsek": 0.69,
+   "uppacksek": 0.03,
    "identisk": true,
    "korpus_stabil": true,
    "maskin": {
-    "MemFree": 6298,
-    "MemAvailable": 11194,
+    "MemFree": 725,
+    "MemAvailable": 6140,
     "SwapTotal": 40959,
-    "SwapFree": 14436,
-    "loadavg": 2.18
+    "SwapFree": 5943,
+    "loadavg": 1.79
    }
   },
   "nvz utan knep": {

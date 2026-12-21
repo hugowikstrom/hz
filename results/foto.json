@@ -155,17 +155,17 @@
   },
   "nvz liten": {
    "packare": "nvz liten",
-   "byte": 23437448,
-   "packsek": 4.74,
-   "uppacksek": 1.62,
+   "byte": 23437604,
+   "packsek": 4.11,
+   "uppacksek": 1.79,
    "identisk": true,
    "korpus_stabil": true,
    "maskin": {
-    "MemFree": 6000,
-    "MemAvailable": 10936,
+    "MemFree": 961,
+    "MemAvailable": 6319,
     "SwapTotal": 40959,
-    "SwapFree": 14441,
-    "loadavg": 1.94
+    "SwapFree": 5943,
+    "loadavg": 1.79
    }
   },
   "tar.bz2 -9": {

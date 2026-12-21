@@ -155,17 +155,17 @@
   },
   "nvz liten": {
    "packare": "nvz liten",
-   "byte": 7371979,
-   "packsek": 253.34,
-   "uppacksek": 205.58,
+   "byte": 7529283,
+   "packsek": 90.34,
+   "uppacksek": 67.88,
    "identisk": true,
    "korpus_stabil": true,
    "maskin": {
-    "MemFree": 2940,
-    "MemAvailable": 9421,
+    "MemFree": 4437,
+    "MemAvailable": 10026,
     "SwapTotal": 40959,
-    "SwapFree": 15662,
-    "loadavg": 2.82
+    "SwapFree": 2148,
+    "loadavg": 11.83
    }
   },
   "nvz utan knep": {

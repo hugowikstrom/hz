@@ -154,8 +154,12 @@ All thirteen: hz removes 13.77 % in 191 s, `zstd -3` 7.64 % in 19 s,
 
 * Modes `fast` and `normal`, the weight coder and a single core of a
   context mixer are as fast as they were.
-* The nine-corpus tables of the main report were measured with 2.0 and
-  have not been run again.
+* Mode `small` was measured again with 2.1 on all nine corpora of the
+  main report on 2026-12-21, every archive restored exactly: smaller and
+  faster than the best established packer on six of nine (five with
+  2.0). The log corpus is 7.5 % larger with 2.1 and no faster, PNG
+  1.35 % larger and no faster — the large-block case of section 5. The
+  thread sweep of the main report is still 2.0's.
 * No comparison with weight-specific packers such as ZipNN.
 * The machine was 32 to 36 GiB into swap during the measurements; times
   are noisier than sizes.

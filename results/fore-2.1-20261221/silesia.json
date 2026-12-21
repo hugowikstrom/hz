@@ -1,0 +1,188 @@
+{
+ "korpus": "silesia",
+ "rabyte": 211938580,
+ "filer": 12,
+ "matningar": {
+  "tar (okomprimerad)": {
+   "packare": "tar (okomprimerad)",
+   "byte": 211957760,
+   "packsek": 0.28,
+   "uppacksek": 0.13,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3564,
+    "MemAvailable": 9309,
+    "SwapTotal": 40959,
+    "SwapFree": 16331,
+    "loadavg": 2.7
+   }
+  },
+  "tar.gz -6": {
+   "packare": "tar.gz -6",
+   "byte": 68217945,
+   "packsek": 11.93,
+   "uppacksek": 1.16,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3351,
+    "MemAvailable": 9298,
+    "SwapTotal": 40959,
+    "SwapFree": 16331,
+    "loadavg": 2.7
+   }
+  },
+  "tar.gz -9 (pigz)": {
+   "packare": "tar.gz -9 (pigz)",
+   "byte": 67659202,
+   "packsek": 1.95,
+   "uppacksek": 1.15,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3189,
+    "MemAvailable": 9136,
+    "SwapTotal": 40959,
+    "SwapFree": 16334,
+    "loadavg": 2.39
+   }
+  },
+  "tar.bz2 -9": {
+   "packare": "tar.bz2 -9",
+   "byte": 54563025,
+   "packsek": 24.06,
+   "uppacksek": 10.0,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3140,
+    "MemAvailable": 9088,
+    "SwapTotal": 40959,
+    "SwapFree": 16334,
+    "loadavg": 2.28
+   }
+  },
+  "tar.zst -3 (dagens)": {
+   "packare": "tar.zst -3 (dagens)",
+   "byte": 66216171,
+   "packsek": 0.32,
+   "uppacksek": 0.36,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3379,
+    "MemAvailable": 9332,
+    "SwapTotal": 40959,
+    "SwapFree": 16336,
+    "loadavg": 2.02
+   }
+  },
+  "tar.zst -19 --long": {
+   "packare": "tar.zst -19 --long",
+   "byte": 52604283,
+   "packsek": 62.17,
+   "uppacksek": 0.46,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3208,
+    "MemAvailable": 9162,
+    "SwapTotal": 40959,
+    "SwapFree": 16336,
+    "loadavg": 2.09
+   }
+  },
+  "tar.zst -22 --ultra": {
+   "packare": "tar.zst -22 --ultra",
+   "byte": 52243182,
+   "packsek": 175.3,
+   "uppacksek": 0.49,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3218,
+    "MemAvailable": 9175,
+    "SwapTotal": 40959,
+    "SwapFree": 16347,
+    "loadavg": 2.68
+   }
+  },
+  "tar.xz -9e": {
+   "packare": "tar.xz -9e",
+   "byte": 48408228,
+   "packsek": 154.39,
+   "uppacksek": 2.7,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3050,
+    "MemAvailable": 9053,
+    "SwapTotal": 40959,
+    "SwapFree": 16380,
+    "loadavg": 1.65
+   }
+  },
+  "nvz snabb": {
+   "packare": "nvz snabb",
+   "byte": 66233374,
+   "packsek": 0.82,
+   "uppacksek": 0.63,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 2815,
+    "MemAvailable": 8823,
+    "SwapTotal": 40959,
+    "SwapFree": 16621,
+    "loadavg": 1.87
+   }
+  },
+  "nvz normal": {
+   "packare": "nvz normal",
+   "byte": 48380400,
+   "packsek": 92.43,
+   "uppacksek": 2.49,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3455,
+    "MemAvailable": 9042,
+    "SwapTotal": 40959,
+    "SwapFree": 16621,
+    "loadavg": 1.87
+   }
+  },
+  "nvz liten": {
+   "packare": "nvz liten",
+   "byte": 39898459,
+   "packsek": 258.9,
+   "uppacksek": 211.99,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3701,
+    "MemAvailable": 9058,
+    "SwapTotal": 40959,
+    "SwapFree": 16637,
+    "loadavg": 2.27
+   }
+  },
+  "nvz utan knep": {
+   "packare": "nvz utan knep",
+   "byte": 48380400,
+   "packsek": 92.64,
+   "uppacksek": 2.57,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 3539,
+    "MemAvailable": 8801,
+    "SwapTotal": 40959,
+    "SwapFree": 16748,
+    "loadavg": 3.71
+   }
+  }
+ },
+ "corpus": "silesia"
+}
