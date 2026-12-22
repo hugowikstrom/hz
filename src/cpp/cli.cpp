@@ -366,7 +366,11 @@ int unpack_operand(const Flags &o, const std::string &p_in) {
     std::string parent = p.find('/') == std::string::npos ? "." : p.substr(0, p.find_last_of('/'));
     std::string root = parent + "/" + reg.root;
     int status = 0;
-    if (reg.root != "." && !may_write(o, root, &status)) return status;   // "." : members, beside the archive
+    if (reg.root == ".") {                      // members land beside the archive: each is asked about
+        for (const Entry &e : reg.entries)
+            if (!e.path.empty() && e.path.find('/') == std::string::npos
+                && !may_write(o, parent + "/" + e.path, &status)) return status;
+    } else if (!may_write(o, root, &status)) return status;
     u64 c = file_size(p);
     PackOpts po = o.opts; po.quiet = (o.v < 2);
     unpack(p, parent, po);
@@ -450,8 +454,7 @@ int stream(const Flags &o) {
         status = err(e.what());
     }
     unlink(inner.c_str());
-    std::string clean = "rm -rf '" + d + "'";
-    if (system(clean.c_str()) != 0) {}
+    remove_tree(d);
     return status;
 }
 
@@ -472,8 +475,27 @@ int stream(const Flags &o) {
 // members out, as tf prints them.
 
 // One line per entry, as tar prints them; with details when verbose.
-void tar_names(const Register &reg, bool details, FILE *to) {
+// picks: only these members and what is under them, as xf takes them; one
+// that names nothing is an error, so `hz tf a.hz x` answers whether x is there.
+void tar_names(const Register &reg, bool details, FILE *to, std::vector<std::string> picks = {}) {
+    for (std::string &m : picks) {
+        while (m.size() > 1 && m.back() == '/') m.pop_back();
+        if (m.rfind("./", 0) == 0) m = m.substr(2);
+    }
+    std::vector<char> hit(picks.size(), 0);
+    auto picked = [&](const std::string &name) {
+        bool any = picks.empty();
+        for (size_t k = 0; k < picks.size(); k++) {
+            const std::string &m = picks[k];
+            if (name == m || (name.size() > m.size() && name.compare(0, m.size(), m) == 0 && name[m.size()] == '/'))
+                { any = true; hit[k] = 1; }
+        }
+        return any;
+    };
+    struct Missing { std::vector<std::string> &p; std::vector<char> &h;
+        void check() { for (size_t k = 0; k < p.size(); k++) if (!h[k]) throw Error(p[k] + ": not in the archive"); } } missing{picks, hit};
     if (reg.flat) {
+        if (!picked(archived_name(reg))) missing.check();
         if (details) fprintf(to, "-rw-r--r-- %12llu  ", (unsigned long long)unpacked_size(reg));
         fprintf(to, "%s\n", archived_name(reg).c_str());
         return;
@@ -482,6 +504,7 @@ void tar_names(const Register &reg, bool details, FILE *to) {
     for (const Entry &e : reg.entries) {
         if (bare && e.path.empty()) continue;
         std::string name = bare ? e.path : e.path.empty() ? reg.root : reg.root + "/" + e.path;
+        if (!picked(name)) continue;
         if (e.kind == Kind::Dir) name += "/";
         if (details) {
             char mode[11] = "----------", when[32] = "";
@@ -497,6 +520,7 @@ void tar_names(const Register &reg, bool details, FILE *to) {
         if (e.kind == Kind::Link) fprintf(to, "%s -> %s\n", name.c_str(), e.target.c_str());
         else fprintf(to, "%s\n", name.c_str());
     }
+    missing.check();
 }
 
 // A scratch directory that goes away with the object.
@@ -509,8 +533,7 @@ struct Scratch {
         dir = b.data();
     }
     ~Scratch() {
-        std::string clean = "rm -rf '" + dir + "'";
-        if (system(clean.c_str()) != 0) {}
+        remove_tree(dir);
     }
 };
 
@@ -627,7 +650,7 @@ int main_tar(int argc, char **argv) {
             close_checked(u, archive, true);
         }
         const Register reg = read_register(archive);
-        if (op == 't') { tar_names(reg, verbose > 0, stdout); return 0; }
+        if (op == 't') { tar_names(reg, verbose > 0, stdout, operands); return 0; }
         const std::string target = into.empty() ? "." : into;
         if (!is_dir(target)) return err(target + ": is not a directory");
         if (reg.flat) {
@@ -638,7 +661,7 @@ int main_tar(int argc, char **argv) {
             po.members = operands;
             unpack(archive, target, po);
         }
-        if (verbose) tar_names(reg, verbose > 1, stdout);
+        if (verbose) tar_names(reg, verbose > 1, stdout, operands);
         return 0;
     } catch (const std::exception &e) {
         return err(e.what());

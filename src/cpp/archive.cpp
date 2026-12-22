@@ -383,7 +383,7 @@ Register read_register(const std::string &archive) {
     u64 reg_off = 0, raw_len = 0;
     for (int i = 0; i < 8; i++) reg_off |= (u64)tail[i] << (8*i);
     for (int i = 0; i < 8; i++) raw_len |= (u64)tail[8+i] << (8*i);
-    if (reg_off + 16 > n) { fclose(f); throw Error("the register points outside the archive"); }
+    if (n < 16 || reg_off > n - 16) { fclose(f); throw Error("the register points outside the archive"); }
     Byte packed(n - 16 - reg_off);
     if (fseeko(f, (off_t)reg_off, SEEK_SET) != 0 ||
         fread(packed.data(), 1, packed.size(), f) != packed.size()) {
@@ -1117,19 +1117,30 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // a link - the three ways an archive writes where nobody asked it to.
     // And an object is taken only if the block it names is there.
     {
+        // A name is taken in one spelling only: components with something
+        // in them, none of them "." or "..", no NUL.  "./pivot/x" and
+        // "pivot//x" are the same file to the kernel and were different
+        // names to the check below - which is how a file got in under a
+        // link called pivot.
         auto below = [](const std::string &p) {          // the empty name is the root itself
-            if (!p.empty() && p[0] == '/') return false;
+            if (p.find('\0') != std::string::npos) return false;
+            if (p.empty()) return true;
             for (size_t a = 0; a <= p.size();) {
                 const size_t b = std::min(p.find('/', a), p.size());
-                if (b - a == 2 && p[a] == '.' && p[a + 1] == '.') return false;
+                if (b == a || (b - a == 1 && p[a] == '.') || (b - a == 2 && p[a] == '.' && p[a + 1] == '.')) return false;
                 a = b + 1;
             }
             return true;
         };
-        if (!reg.flat && (reg.root.empty() || !below(reg.root))) throw Error("the archive names a root outside the target");
-        std::set<std::string> links;
+        if (!reg.flat && reg.root != "." && (reg.root.empty() || reg.root.find('/') != std::string::npos || !below(reg.root)))
+            throw Error("the archive names a root outside the target");
+        // And a name is taken once.  A link and a file of one name is a
+        // file written to wherever the link points.
+        std::set<std::string> links, seen;
         for (const Entry &q : reg.entries) {
             if (!below(q.path)) throw Error(q.path + ": the archive names a path outside the target");
+            if (q.path.empty() && q.kind != Kind::Dir) throw Error("the archive's root is not a directory");
+            if (!seen.insert(q.path).second) throw Error(q.path + ": the archive names it twice");
             if (q.kind == Kind::Link) links.insert(q.path);
         }
         if (!links.empty()) for (const Entry &q : reg.entries)
@@ -1279,6 +1290,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
             const Object &ob = reg.objects[(size_t)p.obj];
             if (ob.blk < streamed.size() && streamed[ob.blk]) {
                 const Block &bl = reg.blocks[ob.blk];
+                unlink(s.c_str());              // what is there may be a link, or have other names
                 FILE *wf = fopen(s.c_str(), "wb");
                 if (!wf) throw Error(s + ": cannot write");
                 // A container whose parts carry sums is checked part by
@@ -1353,6 +1365,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
             // file they run side by side. Below 8 MiB a thread costs more
             // than it saves, and the file loop is already parallel.
             u8 h[16];
+            unlink(s.c_str());                  // what is there may be a link, or have other names
             if (len >= (8u << 20)) {
                 std::thread hasher([&] { blake2b128(data, len, h); });
                 try { write_file(s, data, len); }
@@ -1428,12 +1441,10 @@ void unpack_file(const std::string &archive, const std::string &target, const Pa
         if (rename((d + "/" + name).c_str(), target.c_str()) != 0)
             throw Error(target + ": could not move into place");
     } catch (...) {
-        std::string clean = "rm -rf '" + d + "'";
-        if (system(clean.c_str()) != 0) {}
+        remove_tree(d);
         throw;
     }
-    std::string clean = "rm -rf '" + d + "'";
-    if (system(clean.c_str()) != 0) {}
+    remove_tree(d);
 }
 
 std::string archived_name(const Register &reg) {
@@ -1463,8 +1474,7 @@ bool verify(const std::string &archive, const PackOpts &o) {
     } catch (const std::exception &) {
         ok = false;
     }
-    std::string clean = "rm -rf '" + d + "'";
-    if (system(clean.c_str()) != 0) {}
+    remove_tree(d);
     return ok;
 }
 

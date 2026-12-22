@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Shared helpers: string utilities, blake2b-128, checked file I/O.
+#include <ftw.h>
 #include "hz.hpp"
 #include <cerrno>
 #include <cstring>
@@ -251,6 +252,14 @@ void close_checked(FILE *f, const std::string &what, bool sync) {
     }
     if (fclose(f) != 0)
         throw Error(what + ": could not close (" + std::strerror(errno) + ")");
+}
+
+// A scratch tree goes the way it came: by system calls. It went through
+// `rm -rf '...'` in a shell before, and an apostrophe in TMPDIR ended the
+// quoting there.
+void remove_tree(const std::string &path) {
+    nftw(path.c_str(), [](const char *p, const struct stat *, int, struct FTW *) { return remove(p); },
+         32, FTW_DEPTH | FTW_PHYS);
 }
 
 void write_file(const std::string &path, const u8 *d, size_t n) {

@@ -8,7 +8,7 @@ and compared with its source bit for bit.*
 
 | what | result |
 |:--|:--|
-| the suite, `tests/test-all.sh` | 125 of 125 checks |
+| the suite, `tests/test-all.sh` | 128 of 128 checks |
 | the three review flaws, `tests/flaws.sh` | remain fixed |
 | random trees, `tests/random-trees.py 30`, all four modes drawn | 30 of 30 bit-exact |
 | the default mode | `normal`: a slow pack, a fast unpack |
@@ -21,7 +21,7 @@ and compared with its source bit for bit.*
 
 ## 2. Correctness
 
-* `tests/test-all.sh`: 125 checks — symlinks, åäö and newlines in
+* `tests/test-all.sh`: 128 checks — symlinks, åäö and newlines in
   names, timestamps from 1985 and 2031, damaged archives, every codec's
   round trip, the sharded containers of all three context mixers, and
   each of the four modes over one tree. New in 2.3: a GGUF beside other
@@ -32,7 +32,7 @@ and compared with its source bit for bit.*
   an input on which two of a context mixer's models share a table
   bucket, which the vectorised counter update has to notice.
 * `tests/flaws.sh`: the three flaws of the first review, as regressions.
-* `tests/random-trees.py 30 --seed 20261226`: thirty random trees in modes
+* `tests/random-trees.py 30 --seed 20261227`: thirty random trees in modes
   drawn from all four, packed, unpacked and compared.
 * The codec streams of 2.2 against 2.1: all twelve Silesia files through
   DaVinci and through Argus, in the base build and the AVX2 build — 26 of
@@ -56,11 +56,21 @@ and compared with its source bit for bit.*
   in.
 * New in 2.3.2, the portable Python tool: it is in the suite for the
   first time. Its archives unpack with hz and `hz --portable` archives
-  with it; it has tar's `cf`, `xf` and `tf`; and three archives made to
-  write outside their target — a `..` in a path, a `..` in the root, a
-  file below a link the archive itself creates — are refused by both
-  tools with nothing written. **The portable tool of 2.3.1 and before
-  unpacked all three**: it had no such check.
+  with it; and it has tar's `cf`, `xf` and `tf`.
+* New in 2.3.2, hostile archives: seven archives made to write outside
+  their target are refused by hz and by the portable tool with nothing
+  written — a `..` in a path, a `..` in the root, a file below a link
+  the archive itself creates, the same file spelled `./link/x` and
+  `link//x`, a link and a file of one name, and `.` as an entry. **The
+  portable tool of 2.3.1 and before unpacked the first three**, having
+  no check; **the Linux binary of 2.3.1 and before unpacked `./link/x`
+  and the link-and-file pair.** The last four were found by an outside
+  review (Codex, GPT-6) of the 2.3.2 changes.
+* New in 2.3.2, from the same review: a member keeps the mode and time
+  of its directory (they were the scratch link's); `hz -d` asks before
+  writing over a member that is there; `tf` and `xvf` name what was
+  picked and a name not in the archive is an error; scratch space is
+  cleared by system calls, not through a shell.
 * An archive is the same bytes at any `-j`.
 
 ## 3. The four modes

@@ -1043,19 +1043,59 @@ def link(reg):
     for e in reg["entries"]:
         if e["path"] == "sub" and e["kind"] == "d":
             e["kind"], e["target"] = "l", os.path.join(pw, "deep")
+# Four more, found by review: the same file in another spelling under a
+# link (./pivot/x, pivot//x), a link and a file of one name, and "." as
+# an entry.  The first and the third went through the Linux binary too.
+out = os.path.join(pw, "deep")
+def pivot(spelling):
+    def change(reg):
+        for e in reg["entries"]:
+            if e["path"] == "sub" and e["kind"] == "d": e["kind"], e["target"] = "l", out
+            if e["path"] == "sub/y.txt": e["path"] = spelling
+    return change
+def same(reg):
+    es = reg["entries"]
+    i = next(k for k, e in enumerate(es) if e["path"] == "x.txt")
+    es.insert(i, {"path": "x.txt", "kind": "l", "target": os.path.join(out, "x"), "mode": 0, "mtime_ns": 0})
+def dot(reg):
+    reg["entries"].append({"path": ".", "kind": "d", "mode": 0o777, "mtime_ns": 0})
 craft("dotdot.hz", dotdot); craft("root.hz", root); craft("link.hz", link)
+craft("dotpivot.hz", pivot("./sub/y.txt")); craft("slashes.hz", pivot("sub//y.txt"))
+craft("same.hz", same); craft("dot.hz", dot)
 PY
 refused=0
-for bad in dotdot root link; do
+for bad in dotdot root link dotpivot slashes same dot; do
     rm -rf "$pw/deep"; mkdir -p "$pw/deep/target"
     if ! $py unpack "$pw/$bad.hz" "$pw/deep/target" -q 2>/dev/null && ! $py xf "$pw/$bad.hz" -C "$pw/deep/target" 2>/dev/null \
        && ! "$hz" unpack "$pw/$bad.hz" "$pw/deep/target" -q 2>/dev/null \
        && [ -z "$(find "$pw/deep" -type f)" ] && [ ! -e "$pw/escaped.txt" ] && [ ! -e "$bits/escaped.txt" ]
     then refused=$((refused+1)); fi
 done
-if [ "$refused" = 3 ]
-then pass "portable: an archive naming a path outside the target is refused, three ways, and nothing is written"
-else fail "portable: an archive wrote outside its target ($refused of 3 refused)"; fi
+if [ "$refused" = 7 ]
+then pass "hostile archives: seven ways to write outside the target, refused by hz and by the portable tool, nothing written"
+else fail "hostile archives: an archive wrote outside its target ($refused of 7 refused)"; fi
+# Members keep the mode and time of the directory they were, not of the
+# link they were packed through; -d asks before it writes over a member;
+# tf and xvf name what was picked, and a name that is not there is an error.
+mkdir -p "$pw/mm/priv/s" "$pw/mm/o" "$pw/mm/g"; chmod 700 "$pw/mm/priv"; echo a > "$pw/mm/priv/s/f"; echo new > "$pw/mm/pub.txt"
+touch -d "2020-01-02 03:04:05" "$pw/mm/priv"
+if ( cd "$pw/mm" && "$hz" cf mm.hz priv pub.txt && "$hz" xf mm.hz -C o ) \
+   && [ "$(stat -c '%a %Y' "$pw/mm/o/priv")" = "$(stat -c '%a %Y' "$pw/mm/priv")" ] \
+   && [ "$("$hz" xvf "$pw/mm/mm.hz" -C "$pw/mm/o" pub.txt)" = "pub.txt" ] \
+   && [ "$("$hz" tf "$pw/mm/mm.hz" priv/s | tr '\n' ' ')" = "priv/s/ priv/s/f " ] \
+   && ! "$hz" tf "$pw/mm/mm.hz" nope 2>/dev/null && ! $py tf "$pw/m.hz" nope 2>/dev/null
+then pass "members: a directory keeps its mode and time; tf and xvf name what was picked"
+else fail "members: a mode or time was lost, or the listing does not follow the picking"; fi
+cp "$pw/mm/mm.hz" "$pw/mm/g/"; echo old > "$pw/mm/g/pub.txt"
+( cd "$pw/mm/g" && "$hz" -d mm.hz < /dev/null 2>/dev/null ); guarded=$?
+if [ "$guarded" = 2 ] && [ "$(cat "$pw/mm/g/pub.txt")" = old ] \
+   && ( cd "$pw/mm/g" && "$hz" -df mm.hz ) && [ "$(cat "$pw/mm/g/pub.txt")" = new ]
+then pass "members: -d does not write over a member that is there, -f does"
+else fail "members: -d wrote over an existing member without -f"; fi
+mkdir -p "$pw/it's"
+if ( cd "$pw/mm" && TMPDIR="$pw/it's" "$hz" cf - priv | TMPDIR="$pw/it's" "$hz" tf - > /dev/null ) && [ -z "$(ls "$pw/it's")" ]
+then pass "scratch space with an apostrophe in its name is used and cleared"
+else fail "scratch space with an apostrophe in its name was left behind"; fi
 
 printf '\n'
 if [ "$failed" -eq 0 ]; then printf 'Everything passed.\n\n'; else printf '%d tests failed.\n\n' "$failed"; fi

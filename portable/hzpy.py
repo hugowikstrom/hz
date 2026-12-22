@@ -475,32 +475,50 @@ def pack(root, archive, quiet=False, flat=False):
 
 def below(path):
     """Does this name from a register stay under the target?  The empty
-    name is the root itself.  Not absolute, no ".." in it - and on Windows
-    a backslash is a separator and a colon names a drive or a stream, so
-    neither is taken in a name at all."""
-    if path.startswith("/") or "\\" in path or ":" in path or "\0" in path:
+    name is the root itself.  A name is taken in one spelling only:
+    components with something in them, none of them "." or "..", no NUL -
+    "./pivot/x" and "pivot//x" are one file to the system and were
+    different names to the link check.  On Windows a backslash is a
+    separator too and a colon names a drive or a stream, so neither is
+    taken there; elsewhere both are ordinary characters in a name."""
+    if "\0" in path:
         return False
-    return ".." not in path.split("/")
+    if os.name == "nt" and ("\\" in path or ":" in path):
+        return False
+    if not path:
+        return True
+    return all(c not in ("", ".", "..") for c in path.split("/"))
 
 
 def check_names(reg):
     """The register is somebody else's bytes, and it says where files go.
-    The same three refusals as the Linux hz: a name outside the target, a
-    root outside it, and a path that runs through a link the same archive
-    creates."""
-    if not reg["flat"] and (not reg["root"] or "/" in reg["root"] or not below(reg["root"])):
+    The refusals of the Linux hz: a name outside the target, a root
+    outside it, a name given twice (a link and a file of one name is a
+    file written to wherever the link points), and a path that runs
+    through a link the same archive creates."""
+    root = reg["root"]
+    if not reg["flat"] and root != "." and (not root or "/" in root or not below(root)):
         raise NvzError("the archive names a root outside the target")
-    links = set()
+    links, seen = set(), set()
+    fold = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
     for e in reg["entries"]:
         if not below(e["path"]):
             raise NvzError(e["path"] + ": the archive names a path outside the target")
+        if not e["path"] and e["kind"] != "d":
+            raise NvzError("the archive's root is not a directory")
+        if fold(e["path"]) in seen:
+            raise NvzError(e["path"] + ": the archive names it twice")
+        seen.add(fold(e["path"]))
         if e["kind"] == "l":
-            links.add(e["path"])
+            links.add(fold(e["path"]))
     for e in reg["entries"]:
-        parts = e["path"].split("/")
+        parts = fold(e["path"]).split("/")
         for i in range(1, len(parts)):
             if "/".join(parts[:i]) in links:
                 raise NvzError(e["path"] + ": the archive writes through its own link")
+    for e in reg["entries"]:
+        if e["kind"] == "f" and not 0 <= e["obj"] < len(reg["objects"]):
+            raise NvzError("the register names an object that is not there")
     for ob in reg["objects"]:
         if not 0 <= ob["blk"] < len(reg["blocks"]):
             raise NvzError("the register names a block that is not there")
@@ -592,6 +610,8 @@ def unpack(archive, target, quiet=False, members=()):
         data = block_data[ob["blk"]][ob["off"]:ob["off"] + ob["len"]]
         if blake16(data)[:reg["hash_len"]] != ob["hash"][:reg["hash_len"]]:
             raise NvzError(path + ": content does not match the register")
+        if os.path.lexists(path) and not os.path.isdir(path):
+            os.unlink(path)         # what is there may be a link, or have other names
         with open(path, "wb") as f:
             f.write(data)
         set_metadata(path, e["mode"], e["mtime_ns"], False)
@@ -632,19 +652,30 @@ def test_archive(archive):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def tar_names(reg, out):
+def tar_names(reg, out, members=()):
+    """members: only these and what is under them; one that names nothing
+    is an error, so `tf a.hz x` answers whether x is there."""
+    picks = [m.rstrip("/") if len(m) > 1 else m for m in members]
+    picks = [m[2:] if m.startswith("./") else m for m in picks]
+    hit = set()
+
+    def picked(name):
+        for m in picks:
+            if name == m or name.startswith(m + "/"):
+                hit.add(m)
+        return not picks or any(name == m or name.startswith(m + "/") for m in picks)
+
     for e in reg["entries"]:
-        name = listed_name(reg, e)
-        if not name:
-            continue
-        if reg["flat"]:
-            if e["kind"] == "f":
-                print(e["path"], file=out)
+        name = e["path"] if reg["flat"] else listed_name(reg, e)
+        if not name or (reg["flat"] and e["kind"] != "f") or not picked(name):
             continue
         if e["kind"] == "l":
             print("%s -> %s" % (name, e["target"]), file=out)
         else:
             print(name + ("/" if e["kind"] == "d" else ""), file=out)
+    for m in picks:
+        if m not in hit:
+            raise NvzError(m + ": not in the archive")
 
 
 def tar_surface(word):
@@ -712,7 +743,7 @@ def main_tar(argv):
                 shutil.copyfileobj(sys.stdin.buffer, f)
         reg = read_register(archive)
         if op == "t":
-            tar_names(reg, sys.stdout)
+            tar_names(reg, sys.stdout, operands)
             return 0
         target = into or "."
         if not os.path.isdir(target):
@@ -726,7 +757,7 @@ def main_tar(argv):
         else:
             status = unpack(archive, target, quiet=True, members=operands)
         if verbose:
-            tar_names(reg, sys.stdout)
+            tar_names(reg, sys.stdout, operands)
         return status
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

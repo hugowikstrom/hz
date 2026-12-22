@@ -124,6 +124,7 @@ struct Mapped {
 
 Byte read_file(const std::string &path);
 void write_file(const std::string &path, const u8 *d, size_t n);
+void remove_tree(const std::string &path);     // a scratch directory and all in it
 // Checked writes: see the comment in util.cpp. `sync` fsyncs before closing
 // and must be true for anything a source file is deleted after.
 void write_checked(FILE *f, const void *d, size_t n, const std::string &what);

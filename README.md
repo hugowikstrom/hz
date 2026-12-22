@@ -1030,13 +1030,20 @@ python3 portable/hzpy.py tf mytree.hz               # - is a pipe here too
 ```
 
 It reads archives with several members and picks members out, as hz
-does; it writes one directory or one file per archive. Since 2.3.2 it
-makes the same three refusals as the Linux binary before it writes
-anything: a name with `..` in it or an absolute one, a root outside the
-target, and a path that runs through a link the same archive creates.
-**Before 2.3.2 it did not** — an archive made to do so could write
-outside the directory it was unpacked into. Use 2.3.2 or later on
-archives you did not make yourself.
+does; it writes one directory or one file per archive.
+
+**Use 2.3.2 or later on archives you did not make yourself — this tool
+and the Linux binary both.** Before 2.3.2 the portable tool checked no
+names at all, and the Linux binary could be led outside the target two
+ways: a file under `./link/`, where the same archive creates `link`, and
+a link and a file of one name. Since 2.3.2 both take a name in one
+spelling only (no empty, `.` or `..` component, nothing absolute), take
+it once, refuse a root outside the target and a path through a link the
+archive itself creates — before anything is written. A file that is
+already there is removed before it is written, so an existing link or
+hard link is not written through. What is *not* guarded: a directory in
+the target that is already a link to somewhere else is followed, as tar
+follows it.
 
 It writes ordinary hZ v3 archives restricted to the codecs
 {ra, xz9e, xz9e-j0} with no transforms — the Linux hZ unpacks them bit
@@ -1154,7 +1161,7 @@ against zstd and xz:
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 125 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 128 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

@@ -63,8 +63,11 @@ std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool foll
         queue.erase(queue.begin());
         std::string full = rel.empty() ? root : root + "/" + rel;
 
+        // A member of a list (follow_top) is a link in the scratch root: its
+        // mode and time are those of what it points at, not the link's.
         struct stat st;
-        if (lstat(full.c_str(), &st) != 0) throw Error(full + ": cannot read");
+        const bool member = follow_top && !rel.empty() && rel.find('/') == std::string::npos;
+        if ((member ? stat(full.c_str(), &st) : lstat(full.c_str(), &st)) != 0) throw Error(full + ": cannot read");
         Entry dir; dir.path = rel; dir.kind = Kind::Dir;
         dir.mode = st.st_mode & 07777;
         dir.mtime_ns = (i64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;

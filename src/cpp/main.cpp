@@ -104,8 +104,7 @@ int roundtrip_test(const std::string &dir, const hz::PackOpts &o) {
         fprintf(stderr, "hz: %s\n", e.what());
         failed = 1;
     }
-    std::string clean = "rm -rf '" + d + "'";
-    if (system(clean.c_str()) != 0) { /* the scratch dir stays behind */ }
+    hz::remove_tree(d);
     return failed;
 }
 
