@@ -4,8 +4,8 @@
 class Hz < Formula
   desc "hyperZip (hz) - content-aware archiver, portable pure-Python edition"
   homepage "https://nattviken.com/en/projects/hz/"
-  url "https://nattviken.com/filer/hz/hz-2.1-macos.tar.gz"
-  sha256 "ad1ba2020e7b609b4e56888d6cd1f58cea7ce3086d9215e104b11103e6e98a9c"
+  url "https://nattviken.com/filer/hz/hz-2.3-macos.tar.gz"
+  sha256 "9a1eeef80a3be1efe3bd151d1d3bfe5665a4fb1c578a6d0693eeb1c12c23fa18"
   license "GPL-2.0-only"
 
   depends_on "python@3.12"
