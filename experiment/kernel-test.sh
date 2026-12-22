@@ -36,7 +36,7 @@ echo "manifest before ($FILES files)"
 ( cd kernel && find . -type f -print0 | sort -z | xargs -0 -P "$(nproc)" -n 200 md5sum ) | sort -k2 > before.md5
 
 echo "nvz --mode normal"; TN=$(t "$HZ" pack kernel nvz-normal.nvz --mode normal -q); SN=$(stat -c%s nvz-normal.nvz)
-echo "nvz --mode small";  TS=$(t "$HZ" pack kernel nvz-small.nvz  --mode small  -q); SS=$(stat -c%s nvz-small.nvz)
+echo "nvz --mode smal";  TS=$(t "$HZ" pack kernel nvz-small.nvz  --mode smal  -q); SS=$(stat -c%s nvz-small.nvz)
 echo "tar.xz -9e";        TX=$(t bash -c 'tar -cf - kernel | xz -9e -T0 -c > ref.tar.xz'); SX=$(stat -c%s ref.tar.xz)
 echo "tar.zst -19";       TZ=$(t bash -c 'tar -cf - kernel | zstd -19 --long=27 -T0 -q -o ref.tar.zst -f'); SZ=$(stat -c%s ref.tar.zst)
 echo "7z LZMA2 -mx=9, 512 MiB dictionary, solid"
@@ -68,6 +68,6 @@ printf '%-24s %14d %10s %11ds\n' "tar.xz -9e (local)" "$SX" "$(pct "$SX" "$DL")"
 printf '%-24s %14d %10s %11ds\n' "tar.zst -19 --long" "$SZ" "$(pct "$SZ" "$DL")" "$TZ"
 printf '%-24s %14d %10s %11ds\n' "7z LZMA2 -mx=9 512M" "$S7" "$(pct "$S7" "$DL")" "$T7"
 printf '%-24s %14d %10s %11ds\n' "nvz --mode normal" "$SN" "$(pct "$SN" "$DL")" "$TN"
-printf '%-24s %14d %10s %11ds\n' "nvz --mode small" "$SS" "$(pct "$SS" "$DL")" "$TS"
+printf '%-24s %14d %10s %11ds\n' "nvz --mode smal" "$SS" "$(pct "$SS" "$DL")" "$TS"
 echo
 echo "unpack (small): ${TU}s · md5sum -c: $CHECK OK, $BAD FAILED · manifests identical: $SAME"

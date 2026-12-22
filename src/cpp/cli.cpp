@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <algorithm>
+#include <ctime>
 
 namespace hz {
 namespace {
@@ -46,7 +47,7 @@ int warn(const Flags &o, const std::string &m) {
 
 // Level digits map onto the modes; no digit is `normal`.  ultra has no
 // digit: an unpack that slow is asked for by name.
-const char *level_mode(int n) { return n <= 3 ? "fast" : n <= 6 ? "normal" : "small"; }
+const char *level_mode(int n) { return n <= 3 ? "fast" : n <= 6 ? "normal" : "smal"; }
 
 struct LongFlag { const char *name; char shortc; bool takes_value; };
 const LongFlag LONG_FLAGS[] = {
@@ -70,7 +71,12 @@ const LongFlag LONG_FLAGS[] = {
 
 void help_surface() {
     printf(
-"usage: hz [FLAG]... [FILE]...\n"
+"usage: hz [FLAG]... [FILE]...            gzip's way\n"
+"       hz cf ARCHIVE DIR                  tar's way: create\n"
+"       hz xf ARCHIVE [-C TARGET]                     extract\n"
+"       hz tf ARCHIVE                                 list (tvf: with details)\n"
+"       ARCHIVE may be - : hz cf - dir | ssh host 'hz xf - -C /srv'\n"
+
 "Packs and unpacks files and directory trees. With no flags each FILE is\n"
 "packed and the original replaced, just like gzip. The default mode is\n"
 "`normal`: slow to pack, fast to unpack. A directory becomes ONE archive of the\n"
@@ -86,9 +92,9 @@ void help_surface() {
 "  -S, --suffix=.SUF  archive suffix (default .hz; .nv is always read)\n"
 "  -t, --test         verify the archive: unpack and compare to the register\n"
 "  -v, --verbose      say what happens\n"
-"  -1 .. -9           fast .. small: -1..-3 fast, -4..-6 normal, -7..-9 small\n"
+"  -1 .. -9           fast .. smal: -1..-3 fast, -4..-6 normal, -7..-9 smal\n"
 "                     (no digit: normal)\n"
-"      --mode=M       fast | normal | small | ultra (beats -1..-9)\n"
+"      --mode=M       fast | normal | smal | ultra (beats -1..-9)\n"
 "      --codec=C      force zstd3 | zstd19 | zstd22 | xz9e | nvcm | nvlz\n"
 "      --portable     archive readable by the stdlib Python tool on any OS\n"
 "      --no-dedup --no-transform -j N\n"
@@ -107,7 +113,7 @@ int apply(Flags &o, char shortc, const char *value) {
     case 'r': o.r = true; break;         case 'v': o.v++; break;
     case 'n': o.N = false; break;        case 'N': o.N = true; break;
     case 'h': help_surface(); exit(0);
-    case 'V': printf("hyperZip (hz) 2.3 (c++)\n"); exit(0);
+    case 'V': printf("hyperZip (hz) 2.3.1 (c++)\n"); exit(0);
     case 'L': printf("hz: original code; no terms beyond the source tree's.\n"); exit(0);
     case 'S': o.suffix = value && value[0] == '.' ? value : std::string(".") + (value ? value : ""); break;
     case 'M': o.opts.mode = value ? value : ""; break;
@@ -449,7 +455,167 @@ int stream(const Flags &o) {
     return status;
 }
 
+// --- the tar surface --------------------------------------------------------
+// `hz cf a.hz dir`, `hz xf a.hz -C target`, `hz tf a.hz`: the three things
+// people type at tar without thinking, with the archive on standard in or
+// out when it is `-` or not named at all:
+//
+//     hz cf - dir | ssh host 'hz xf - -C /srv'
+//
+// An archive is not a stream - the register is written last and read
+// first - so a piped archive is spooled through scratch space on its way.
+// tar's z, j, J and a are accepted and mean nothing: the compression is
+// what hz is, and fingers type czf.
+
+// One line per entry, as tar prints them; with details when verbose.
+void tar_names(const Register &reg, bool details, FILE *to) {
+    if (reg.flat) {
+        if (details) fprintf(to, "-rw-r--r-- %12llu  ", (unsigned long long)unpacked_size(reg));
+        fprintf(to, "%s\n", archived_name(reg).c_str());
+        return;
+    }
+    for (const Entry &e : reg.entries) {
+        std::string name = e.path.empty() ? reg.root : reg.root + "/" + e.path;
+        if (e.kind == Kind::Dir) name += "/";
+        if (details) {
+            char mode[11] = "----------", when[32] = "";
+            mode[0] = e.kind == Kind::Dir ? 'd' : e.kind == Kind::Link ? 'l' : '-';
+            for (int b = 0; b < 9; b++) if (e.mode & (0400u >> b)) mode[1 + b] = "rwx"[b % 3];
+            time_t t = (time_t)(e.mtime_ns / 1000000000);
+            struct tm tm;
+            if (localtime_r(&t, &tm)) strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm);
+            const u64 size = e.kind == Kind::File && e.obj >= 0 && (size_t)e.obj < reg.objects.size()
+                           ? reg.objects[(size_t)e.obj].size : 0;
+            fprintf(to, "%s %12llu %s ", mode, (unsigned long long)size, when);
+        }
+        if (e.kind == Kind::Link) fprintf(to, "%s -> %s\n", name.c_str(), e.target.c_str());
+        else fprintf(to, "%s\n", name.c_str());
+    }
+}
+
+// A scratch directory that goes away with the object.
+struct Scratch {
+    std::string dir;
+    Scratch() {
+        std::string t = scratch_template();
+        std::vector<char> b(t.begin(), t.end()); b.push_back(0);
+        if (!mkdtemp(b.data())) throw Error("could not create scratch space");
+        dir = b.data();
+    }
+    ~Scratch() {
+        std::string clean = "rm -rf '" + dir + "'";
+        if (system(clean.c_str()) != 0) {}
+    }
+};
+
 }  // namespace
+
+// Is this first argument tar's? `x` anything is, since gzip has no -x; `c`
+// and `t` are when an `f` rides along, which is how tar is typed and how
+// gzip is not (`-c -f` still means to standard out, forced).
+bool tar_surface(const char *arg) {
+    std::string a = arg;
+    const bool dashed = a.size() > 1 && a[0] == '-' && a[1] != '-';
+    if (dashed) a = a.substr(1);
+    if (a.empty() || a.find_first_not_of("cxtvfzjJa") != std::string::npos) return false;
+    const size_t ops = (size_t)std::count_if(a.begin(), a.end(), [](char ch) { return ch == 'c' || ch == 'x' || ch == 't'; });
+    if (ops != 1) return false;
+    const bool f = a.find('f') != std::string::npos;
+    if (!dashed) return f;                       // a bare word must look like cf, xvf, tf
+    return a.find('x') != std::string::npos || f;
+}
+
+int main_tar(int argc, char **argv) {
+    std::string bundle = argv[1];
+    if (bundle[0] == '-') bundle = bundle.substr(1);
+    char op = 0;
+    int verbose = 0;
+    bool quiet = false;
+    std::string archive = "-", into;
+    std::vector<std::string> operands;
+    PackOpts po;
+    int i = 2;
+    auto next = [&](const std::string &what) -> std::string {
+        if (i >= argc) { fprintf(stderr, "hz: %s needs a value\n", what.c_str()); exit(1); }
+        return argv[i++];
+    };
+    for (char ch : bundle) {
+        if (ch == 'c' || ch == 'x' || ch == 't') op = ch;
+        else if (ch == 'v') verbose++;
+        else if (ch == 'f') archive = next("f");
+    }
+    bool only_operands = false;
+    while (i < argc) {
+        std::string a = argv[i++];
+        if (only_operands || a.empty() || a[0] != '-' || a == "-") { operands.push_back(a); continue; }
+        if (a == "--") only_operands = true;
+        else if (a == "-C" || a == "--directory") into = next(a);
+        else if (a.rfind("--directory=", 0) == 0) into = a.substr(12);
+        else if (a == "-f" || a == "--file") archive = next(a);
+        else if (a.rfind("--file=", 0) == 0) archive = a.substr(7);
+        else if (a == "-v" || a == "--verbose") verbose++;
+        else if (a == "-q" || a == "--quiet") quiet = true;
+        else if (a == "--jobs") po.jobs = atoi(next(a).c_str());
+        else if (a.rfind("--jobs=", 0) == 0) po.jobs = atoi(a.c_str() + 7);
+        else if (a == "--mode") po.mode = next(a);
+        else if (a.rfind("--mode=", 0) == 0) po.mode = a.substr(7);
+        else if (a.size() == 2 && a[1] >= '1' && a[1] <= '9') po.mode = level_mode(a[1] - '0');
+        else if (a == "-h" || a == "--help") { help_surface(); return 0; }
+        else return err("unknown flag -- '" + a + "'\nTry hz --help.");
+    }
+    const std::string mode = canonical_mode(po.mode);
+    if (mode.empty()) return err("unknown mode " + po.mode);
+    po.mode = mode;
+    if (po.mode == "fast") po.transform = false;
+    po.quiet = true;
+    (void)quiet;
+    const bool piped = archive == "-";
+
+    try {
+        if (op == 'c') {
+            if (operands.size() != 1)
+                return err("one directory or one file makes one archive: hz cf ARCHIVE DIR");
+            if (piped && isatty(1))
+                return err("an archive is not written to a terminal. Name it with f, or pipe it on.");
+            // -C is where the operand is looked for, as in tar; the archive
+            // is named from where hz was started.
+            char here[4096];
+            if (!piped && archive[0] != '/' && getcwd(here, sizeof here)) archive = std::string(here) + "/" + archive;
+            if (!into.empty() && chdir(into.c_str()) != 0) return err(into + ": cannot go there");
+            std::string source = operands[0];
+            while (source.size() > 1 && source.back() == '/') source.pop_back();
+            if (!exists(source)) return err(source + ": does not exist");
+            Scratch scratch;
+            const std::string out = piped ? scratch.dir + "/out.hz" : archive;
+            if (is_dir(source)) pack(source, out, po); else pack_file(source, out, po);
+            if (verbose) tar_names(read_register(out), verbose > 1, piped ? stderr : stdout);
+            if (piped) to_stdout(out);
+            return 0;
+        }
+        if (!operands.empty())
+            return err("members cannot be picked out of an archive: it is unpacked whole");
+        Scratch scratch;
+        if (piped) {                            // spool standard in
+            archive = scratch.dir + "/in.hz";
+            FILE *u = fopen(archive.c_str(), "wb");
+            if (!u) return err("could not write to the scratch space");
+            u8 buf[1 << 16];
+            size_t r;
+            while ((r = fread(buf, 1, sizeof buf, stdin)) > 0) write_checked(u, buf, r, archive);
+            close_checked(u, archive, true);
+        }
+        const Register reg = read_register(archive);
+        if (op == 't') { tar_names(reg, verbose > 0, stdout); return 0; }
+        const std::string target = into.empty() ? "." : into;
+        if (!is_dir(target)) return err(target + ": is not a directory");
+        if (reg.flat) unpack_file(archive, target + "/" + archived_name(reg), po);
+        else unpack(archive, target, po);
+        if (verbose) tar_names(reg, verbose > 1, stdout);
+        return 0;
+    } catch (const std::exception &e) {
+        return err(e.what());
+    }
+}
 
 int main_gzip(int argc, char **argv) {
     Flags o;

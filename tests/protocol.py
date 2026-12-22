@@ -75,9 +75,9 @@ def record_corpus(name: str) -> dict:
     rabyte = sum(p.stat().st_size for p in corpus.rglob('*') if p.is_file())
     (OUT / f'{name}-fore.md5').write_text('\n'.join(before) + '\n')
 
-    print(f'{name}: packing (mode small) ...', flush=True)
+    print(f'{name}: packing (mode smal) ...', flush=True)
     t0 = time.monotonic()
-    run([HZ, 'pack', str(corpus), str(archive), '-q'])
+    run([HZ, 'pack', str(corpus), str(archive), '-q', '--mode', 'smal'])
     packsek = round(time.monotonic() - t0, 1)
     arkivbyte = archive.stat().st_size
     archive_md5 = md5_file(archive)

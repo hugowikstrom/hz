@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Starting-point spec; adjust Release/changelog per distribution policy.
 Name:           hz
-Version:        2.3
+Version:        2.3.1
 Release:        1%{?dist}
 Summary:        hyperZip - content-aware archiver that knows what it is packing
 License:        GPL-2.0-only

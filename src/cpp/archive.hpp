@@ -7,7 +7,7 @@
 namespace hz {
 
 struct PackOpts {
-    std::string mode = "normal";    // fast | normal | small | ultra | modell | gpu
+    std::string mode = "normal";    // fast | normal | smal | ultra | modell | gpu
     bool dedup = true;
     bool transform = true;
     // Ablation flags, so each trick can be measured in isolation (the
@@ -49,6 +49,8 @@ bool verify(const std::string &archive, const PackOpts &o);  // unpack to scratc
 
 u64 file_size(const std::string &p);
 int main_gzip(int argc, char **argv);
+bool tar_surface(const char *arg);          // is the first argument tar's: cf, xf, tvf, -xf ...
+int main_tar(int argc, char **argv);
 
 // Canonicalize a mode name. The Swedish names remain as aliases because
 // published reports, measurement scripts and muscle memory use them.

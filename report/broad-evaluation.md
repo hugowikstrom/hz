@@ -640,7 +640,7 @@ actually achieved, and the only one of the three that cannot be misreported.
 | brotli −q 11 | 130 s / — / — | 302 s / — / — | 579 s / — / — | 634 s / — / — |
 | hz fast | 1.7 / 0.9 s / 1.82× (2.27) | 1.6 / 0.9 s / 1.75× (2.4) | 2.8 / 0.8 s / 3.57× (6.43) | 2.4 / 1.6 s / 1.53× (1.91) |
 | hz normal | 40 / 40 s / 1.01× (1.02) | 122 / 122 s / 1.00× (1.0) | 177 / 94 s / 1.88× (1.92) | 921 / 858 s / 1.07× (1.07) |
-| hz small | 61 / 61 s / 1.01× (1.01) | 114 / 47 s / 2.42× (2.54) | 177 / 93 s / 1.91× (1.99) | 202 / 47 s / 4.28× (4.51) |
+| hz smal | 61 / 61 s / 1.01× (1.01) | 114 / 47 s / 2.42× (2.54) | 177 / 93 s / 1.91× (1.99) | 202 / 47 s / 4.28× (4.51) |
 
 *Pack seconds at one thread and at 24, with the speedup and, in parentheses, the parallelism actually achieved (cpu time ÷ wall time). A dash means the program has no parallel mode: gzip, bzip2 and brotli are single-threaded by construction, and pigz is the parallel deflate. 24 logical / 12 physical cores at 2000.0000 MHz, powersave governor.*
 
@@ -661,7 +661,7 @@ window (1.00× on code, 1.57× on enwik8, 2.48× on Silesia). gzip, bzip2 and
 brotli have no parallel mode at all; `pigz` is the parallel deflate, and at
 14–15× it is the only tool in the lineup that uses the machine.
 
-hz sits between the two: `fast` gains 1.5–3.6×, and `small` gains 4.3× on
+hz sits between the two: `fast` gains 1.5–3.6×, and `smal` gains 4.3× on
 logs and 2.4× on enwik8 — the hzcm-p shards, which only became visible once
 `-j` was made to bound the shard pool (section 6). On corpora that fill a
 single block, hz gains nothing either, for exactly the reason xz does not.
@@ -1062,7 +1062,7 @@ Packing is bounded by memory, not cores: zstd −22 was measured at 440 MiB
 per thread, so the chunks queue at the same memory gate as the context
 mixers — whose own bound is tighter still, 368 MiB per 32 MiB shard at
 DaVinci's shard level, which is why about thirteen of this machine's
-twenty-four threads run at once in mode `small`.
+twenty-four threads run at once in mode `smal`.
 
 **A whole model.** `bge-m3-FP16.gguf`, 1,157,671,200 bytes: 968,128,658
 in mode `modell` (×1.196; `zstd -19 --long` gives 1,042,321,315, 7.1 %
@@ -1074,7 +1074,7 @@ decoder is 1.0 s, bit for bit.
 * *Size is not what this mode wins.* On token ids DaVinci is still 10.8 %
   smaller (10,793,752 against 12,099,030 on the Qwen stream) and on fp16
   0.64 % smaller. Anyone who unpacks once and stores for years should use
-  `small`.
+  `smal`.
 * *Chunking costs size on text-like data, and the remedy is a rule, not a
   measurement.* In 32 MiB chunks the long-text JSONL was 27,076,686 bytes
   against 25,707,156 as one zstd −22 frame, 5.3 % given away. A trial
@@ -1162,7 +1162,7 @@ not lose to the real one. On the same 64 MiB:
 
 | | bytes | unpack |
 |:--|--:|--:|
-| DaVinci (`hz small`) | 55 990 203 | 148 s |
+| DaVinci (`hz smal`) | 55 990 203 | 148 s |
 | weight coder, tables only | 56 002 438 | |
 | weight coder, with row and column classes | **55 275 683** | 0.2 s on one core |
 
@@ -1591,7 +1591,7 @@ falls where the statistics change anyway, and DaVinci even gains. The
 probe, which asked hzcm, DaVinci and Argus in turn, now asks all three at
 once; its decisions are unchanged.
 
-Mode `small` end to end, the 2.0 binary against 2.1, machine otherwise
+Mode `smal` end to end, the 2.0 binary against 2.1, machine otherwise
 idle, every archive unpacked and compared with the tree:
 
 | corpus | 2.0 bytes | 2.1 bytes | | 2.0 pack / unpack | 2.1 pack / unpack | pack | unpack |
@@ -1650,7 +1650,7 @@ in 19 s, `zstd -19 --long` 8.26 % and `xz -9e` 9.51 % in 28 and 79
 minutes.
 
 The smallest of them, `qwen2.5-0.5b-q4_k_m.gguf`, also went through mode
-`small`, where it is one block of 469 MiB that the probe gives to
+`smal`, where it is one block of 469 MiB that the probe gives to
 DaVinci: 461 829 363 bytes in 728 s and 317 s with 2.0, 462 121 006 in
 654 s and 327 s with 2.1 — no faster, because about nine workers of
 320 MiB were all that a machine with 6 GiB to spare let through, with
@@ -1671,7 +1671,7 @@ sweep of 3.10 is still 2.0's.
 ### 4.11 hz 2.3: four modes, each a promise about time
 
 Until 2.3 the modes were steps on one scale and the default was its far
-end: `small`, whose unpack is fifty to a hundred times slower than
+end: `smal`, whose unpack is fifty to a hundred times slower than
 `normal`'s on text. Now each mode promises something about both
 directions, and the default is the one that unpacks fast.
 
@@ -1679,7 +1679,7 @@ directions, and the default is the one that unpacks fast.
 |:--|:--|:--|:--|
 | `fast` | as fast as the disk | as fast as the disk | zstd −3 and no transforms; the weight coder without the pass that learns record layouts |
 | `normal`, the default | takes its time | fast | the probe among zstd −19, xz with a covering dictionary and the tensor container; never a codec that decodes as slowly as it encodes |
-| `small` | long | slow, but on every core | adds the three context mixers where they win by 2 %, cut into shards of 8 to 32 MiB |
+| `smal` | long | slow, but on every core | adds the three context mixers where they win by 2 %, cut into shards of 8 to 32 MiB |
 | `ultra` | longest | as slow as the pack: one core and up to 2.4 GiB a block | a context mixer wherever it is smaller at all, each block ONE stream with a table of 512 MiB to 2 GiB |
 
 Every mode uses the cores there are. Blocks, shards, the weight coder's
@@ -1694,11 +1694,11 @@ block of its own beside whatever else the tree holds. Before 2.3 only
 model and 327 s unpacking it. Thirteen models, each packed and unpacked in every
 mode and every restore compared with its source (2026-12-22, the file in
 the page cache; zstd `-19 --long=27 -T0` and xz `-9e -T0` are from
-2026-12-20). `normal`, `small` and `ultra` came out within a few bytes of
+2026-12-20). `normal`, `smal` and `ultra` came out within a few bytes of
 each other on every file, so they share a column, and their time is the
 median of the three runs:
 
-| file | bytes | zstd −19 | xz −9e | `fast` | `normal` = `small` = `ultra` | pack: `fast` / the three | unpack: `fast` / the three |
+| file | bytes | zstd −19 | xz −9e | `fast` | `normal` = `smal` = `ultra` | pack: `fast` / the three | unpack: `fast` / the three |
 |:--|--:|--:|--:|--:|--:|--:|--:|
 | `deepseek-r1-1.5b-IQ3_M.gguf` | 876 941 408 | 860 503 833 | 860 635 044 | 837 698 723 | **829 922 739** | 6.5 s / 12 s | 1.1 s / 1.9 s |
 | `deepseek-r1-1.5b-Q6_K.gguf` | 1 464 178 784 | 1 445 834 678 | 1 448 674 368 | 1 408 053 440 | **1 387 639 466** | 13 s / 17 s | 2.0 s / 2.1 s |
@@ -1726,9 +1726,9 @@ with no flag at all the thirteen come out 13.8 % under their own size
 the disk writes.
 
 **Training data** is where the modes part (pack, unpack and the codecs
-chosen are `fast / normal / small / ultra`; seconds):
+chosen are `fast / normal / smal / ultra`; seconds):
 
-| file | bytes | `fast` | `normal` | `small` | `ultra` | pack, s | unpack, s | codecs |
+| file | bytes | `fast` | `normal` | `smal` | `ultra` | pack, s | unpack, s | codecs |
 |:--|--:|--:|--:|--:|--:|--:|--:|:--|
 | `corpus.jsonl` | 106 904 170 | 36 031 643 | 25 203 321 | 21 873 832 | **19 444 003** | 0.6 / 223 / 53 / 576 | 0.4 / 1.8 / 48 / 577 | zstd3 / xz9e-j0 / davinci-p / argus |
 | `qwen-u32.bin` | 50 583 516 | 17 660 663 | 11 627 076 | 11 627 078 | **10 451 749** | 0.3 / 66 / 63 / 294 | 0.2 / 1.3 / 1.0 / 236 | zstd3 / xz9e / xz9e / davinci |
@@ -1737,7 +1737,7 @@ chosen are `fast / normal / small / ultra`; seconds):
 | `tokens-u32.bin` | 157 401 868 | 35 193 414 | 20 532 953 | 20 347 267 | **18 087 576** | 0.7 / 196 / 290 / 848 | 0.6 / 2.0 / 76 / 636 | zstd3 / xz9e / davinci-p / davinci |
 | **sum** | 471 661 606 | 134 446 391 | 87 520 907 | 81 478 106 | 73 022 474 | | | |
 
-Against `normal`: `fast` +53.6 %, `small` −6.9 %, `ultra` −16.6 %.
+Against `normal`: `fast` +53.6 %, `smal` −6.9 %, `ultra` −16.6 %.
 `normal` now asks the tensor container in its probe and takes it where
 it is 2 % under zstd and xz: the short JSON lines are split into columns
 and come out 12.6 % smaller than 2.1 made them, in a third of the time.
@@ -1750,19 +1750,19 @@ Silesia.
 |:--|:--|--:|--:|--:|--:|:--|
 | source code | `fast` | 13 368 145 | +38.9 % | 1.4 s | 0.5 s | zstd3 |
 |  | `normal` | 9 624 423 |  | 54 s | 10 s | xz9e-j0 |
-|  | `small` | 7 529 283 | −21.8 % | 70 s | 64 s | argus-p |
+|  | `smal` | 7 529 283 | −21.8 % | 70 s | 64 s | argus-p |
 |  | `ultra` | 7 097 582 | −26.3 % | 376 s | 360 s | argus |
 | enwik8 | `fast` | 35 446 058 | +43.3 % | 0.5 s | 0.4 s | zstd3 |
 |  | `normal` | 24 735 442 |  | 141 s | 2.5 s | xz9e-j0 |
-|  | `small` | 21 508 503 | −13.0 % | 48 s | 63 s | davinci-p |
+|  | `smal` | 21 508 503 | −13.0 % | 48 s | 63 s | davinci-p |
 |  | `ultra` | 19 142 592 | −22.6 % | 541 s | 539 s | argus |
 | Silesia | `fast` | 66 233 374 | +36.9 % | 0.7 s | 0.4 s | 2×zstd3 |
 |  | `normal` | 48 380 400 |  | 109 s | 3.7 s | xz9e + xz9e-j0 |
-|  | `small` | 40 068 122 | −17.2 % | 110 s | 101 s | argus-p + davinci-p |
+|  | `smal` | 40 068 122 | −17.2 % | 110 s | 101 s | argus-p + davinci-p |
 |  | `ultra` | 38 920 348 | −19.6 % | 545 s | 549 s | argus + davinci |
 
-On text `normal` packs more slowly than `small`: its xz is one thread
-with a dictionary covering the whole block, where the shards of `small`
+On text `normal` packs more slowly than `smal`: its xz is one thread
+with a dictionary covering the whole block, where the shards of `smal`
 take every core. What `normal` buys is the other direction — enwik8 back
 in seconds, not a minute. `ultra` is the same bargain pushed the other
 way: the smallest archive, and every second of the pack paid again when
@@ -1771,7 +1771,7 @@ unpacking.
 **How large a table.** One stream over enwik8 instead of 8 MiB shards,
 by level (the table doubles with each):
 
-| level, table | DaVinci | Argus | against `small`'s 21 508 503 |
+| level, table | DaVinci | Argus | against `smal`'s 21 508 503 |
 |:--|--:|--:|--:|
 | 6, 512 MiB | 19 842 422 | 19 733 913 | −7.7 % / −8.3 % |
 | 7, 1 GiB | 19 523 094 | | −9.2 % |
@@ -2227,7 +2227,7 @@ they carry a measured value rather than a guess.
    and works as intended; the objection is only that the default makes the
    choice for the user. Worth considering: `normal` as the default, with
    `liten` as an explicit choice. **Done in 2.3 (2026-12-22):** `normal`
-   is the default, `small` and the new `ultra` are asked for by name, and
+   is the default, `smal` and the new `ultra` are asked for by name, and
    each mode is a promise about both directions (4.11).
 
 3. **The small-file floor — and it is the register, not the compression.**

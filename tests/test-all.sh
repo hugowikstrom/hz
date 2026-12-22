@@ -201,14 +201,14 @@ if [ -n "${HZ_TEST_SLOW:-}" ]; then
 fi
 # A tree of structured files must choose agz by itself, and must unpack.
 mkdir -p "$bits/agtree" && cp "$bits/rows.json" "$bits/rows.xml" "$bits/agtree/"
-if "$root/src/hz" pack "$bits/agtree" "$bits/agtree.hz" --mode small -q && "$root/src/hz" list "$bits/agtree.hz" | grep -q argus
+if "$root/src/hz" pack "$bits/agtree" "$bits/agtree.hz" --mode smal -q && "$root/src/hz" list "$bits/agtree.hz" | grep -q argus
 then pass "agz: chosen for a tree of structured files"
 else fail "agz: not chosen for a tree of structured files"; fi
 rm -rf "$bits/agout"
 if "$root/src/hz" unpack "$bits/agtree.hz" "$bits/agout" -q && diff -r "$bits/agtree" "$bits/agout/agtree" >/dev/null 2>&1
 then pass "agz: the archive unpacks to the same tree"
 else fail "agz: the archive does not unpack to the same tree"; fi
-if HZ_NO_ARGUS=1 "$root/src/hz" pack "$bits/agtree" "$bits/agtree-dv.hz" --mode small -q && ! "$root/src/hz" list "$bits/agtree-dv.hz" | grep -q argus
+if HZ_NO_ARGUS=1 "$root/src/hz" pack "$bits/agtree" "$bits/agtree-dv.hz" --mode smal -q && ! "$root/src/hz" list "$bits/agtree-dv.hz" | grep -q argus
 then pass "agz: HZ_NO_ARGUS=1 keeps DaVinci"
 else fail "agz: HZ_NO_ARGUS=1 was ignored"; fi
 
@@ -477,14 +477,14 @@ else fail "weights: an irregular ggml file did not come back"; fi
 # ultra runs it as a single stream.
 mkdir -p "$bits/modes/t" && cp "$bits/modgg/m.gguf" "$bits/modes/t/" && cp "$bits/shard/t/words.txt" "$bits/modes/t/"
 modes_ok=1
-for m in fast normal small ultra; do
+for m in fast normal smal ultra; do
     rm -rf "$bits/modes/o"
     HZ_SHARD_MIB=1 "$hz" pack "$bits/modes/t" "$bits/modes/$m.hz" --mode $m -q \
         && "$hz" list "$bits/modes/$m.hz" | grep -q ' weights ' \
         && "$hz" unpack "$bits/modes/$m.hz" "$bits/modes/o" -q \
         && diff -rq "$bits/modes/t" "$bits/modes/o/t" > /dev/null || { modes_ok=0; echo "        mode $m"; }
 done
-if [ $modes_ok = 1 ]; then pass "modes: a GGUF beside other files goes to the weight coder in fast, normal, small and ultra"
+if [ $modes_ok = 1 ]; then pass "modes: a GGUF beside other files goes to the weight coder in fast, normal, smal and ultra"
 else fail "modes: a mode lost the weight coder or the tree"; fi
 "$hz" pack "$bits/modes/t" "$bits/modes/default.hz" -q
 l() { "$hz" list "$bits/modes/$1.hz" | grep ' text '; }
@@ -492,10 +492,36 @@ if "$hz" pack "$bits/modes/t" "$bits/modes/say.hz" | grep -q 'mode normal' \
    && ! l default | grep -Eq 'davinci|argus|hzcm' && ! l normal | grep -Eq 'davinci|argus|hzcm'
 then pass "modes: the default is normal, and normal takes no context mixer"
 else fail "modes: the default mode is not normal, or normal took a context mixer"; fi
-if l small | grep -Eq '(davinci|argus|hzcm)-p ' && l ultra | grep -Eq '(davinci|argus|hzcm) ' \
-   && [ "$(stat -c%s "$bits/modes/ultra.hz")" -lt "$(stat -c%s "$bits/modes/small.hz")" ]
-then pass "modes: small cuts the mixer's block into shards, ultra codes it as one stream and is smaller"
-else fail "modes: small and ultra do not differ as they should"; fi
+if l smal | grep -Eq '(davinci|argus|hzcm)-p ' && l ultra | grep -Eq '(davinci|argus|hzcm) ' \
+   && [ "$(stat -c%s "$bits/modes/ultra.hz")" -lt "$(stat -c%s "$bits/modes/smal.hz")" ]
+then pass "modes: smal cuts the mixer's block into shards, ultra codes it as one stream and is smaller"
+else fail "modes: smal and ultra do not differ as they should"; fi
+# tar's way of typing it: cf, xf, tf, dashed or not, and - for a pipe.
+tw="$bits/tar"; mkdir -p "$tw/src/d/sub" "$tw/o1" "$tw/o2" "$tw/o3" "$tw/o4"
+cp "$bits/shard/t/words.txt" "$tw/src/d/a.txt"; echo hi > "$tw/src/d/sub/b.txt"; ln -s a.txt "$tw/src/d/l"
+if ( cd "$tw" && "$hz" cf d.hz -C src d && "$hz" xf d.hz -C o1 && diff -r src/d o1/d > /dev/null \
+     && "$hz" -cf d2.hz src/d && "$hz" -xf d2.hz -C o3 && diff -r src/d o3/d > /dev/null \
+     && [ "$("$hz" tf d.hz | tr '\n' ' ')" = "d/ d/a.txt d/l -> a.txt d/sub/ d/sub/b.txt " ] \
+     && "$hz" tvf d.hz | grep -q '^-rw.* d/sub/b.txt$' )
+then pass "tar surface: cf, xf -C and tf, with and without the dash"
+else fail "tar surface: cf, xf or tf did not do what tar's do"; fi
+if ( cd "$tw/src" && "$hz" cf - d ) | "$hz" xf - -C "$tw/o2" && diff -r "$tw/src/d" "$tw/o2/d" > /dev/null \
+   && "$hz" czf "$tw/f.hz" "$tw/src/d/a.txt" && "$hz" xf "$tw/f.hz" -C "$tw/o4" && cmp -s "$tw/src/d/a.txt" "$tw/o4/a.txt" \
+   && tar cf - -C "$tw/src" d | "$hz" | "$hz" -d | tar tf - | grep -q '^d/sub/b.txt$'
+then pass "pipes: hz cf - | hz xf -, one file through czf, and tar | hz | hz -d | tar"
+else fail "pipes: an archive did not survive a pipe"; fi
+if ! "$hz" xf "$tw/d.hz" member 2>/dev/null && ! "$hz" cf "$tw/two.hz" "$tw/src" "$tw/o1" 2>/dev/null \
+   && ( cd "$tw" && "$hz" -c -f -k src/d/a.txt | "$hz" -d | cmp -s - src/d/a.txt )
+then pass "tar surface: what it does not do is refused, and gzip's -c -f is still gzip's"
+else fail "tar surface: a refusal is missing, or it took gzip's flags"; fi
+
+# The mode is smal.  It was named small until 2.3.1, and that name is gone;
+# the Swedish liten still means it.
+"$hz" pack "$bits/modes/t" "$bits/modes/a-liten.hz" --läge liten -q
+if ! "$hz" pack "$bits/modes/t" "$bits/modes/a-small.hz" --mode small -q 2>/dev/null \
+   && "$hz" list "$bits/modes/a-liten.hz" | grep ' text ' | grep -Eq 'davinci|argus|hzcm'
+then pass "modes: the mode is named smal; small is refused and liten still means it"
+else fail "modes: small was accepted, or liten no longer means smal"; fi
 if [ "$(stat -c%s "$bits/modes/fast.hz")" -ge "$(stat -c%s "$bits/modes/normal.hz")" ]
 then pass "modes: fast is not smaller than normal"
 else fail "modes: fast came out smaller than normal"; fi
@@ -722,7 +748,7 @@ chmod 700 "$t/empty-dir"
 # The gpu mode is tried only if the gpu part is built AND the device
 # answers. A machine without vulkan must run the rest of the suite without
 # seeing a single failure.
-modes="fast normal small ultra"
+modes="fast normal smal ultra"
 if [ -x "$root/src/hzgpu" ] && "$root/src/hzgpu" device --quiet >/dev/null 2>&1; then
     modes="$modes gpu"
 fi

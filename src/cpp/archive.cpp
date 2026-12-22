@@ -354,7 +354,7 @@ std::string canonical_codec(const std::string &c) {
 std::string canonical_mode(const std::string &mode) {
     if (mode == "fast"   || mode == "snabb") return "fast";
     if (mode == "normal")                    return "normal";
-    if (mode == "small"  || mode == "liten") return "small";
+    if (mode == "smal"   || mode == "liten") return "smal";
     if (mode == "ultra")                     return "ultra";
     if (mode == "gpu")                       return "gpu";
     if (mode == "modell" || mode == "model")  return "modell";
@@ -448,7 +448,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     auto codecs = mode_codecs(o.mode);
     // The two modes that are after the smallest archive.  ultra goes on
     // where small stops for the sake of the unpack: see the modes in main.cpp.
-    const bool ultra = o.mode == "ultra", smallest = ultra || o.mode == "small";
+    const bool ultra = o.mode == "ultra", smallest = ultra || o.mode == "smal";
     wts_set_quick(o.mode == "fast");
     char real[4096];
     if (!realpath(root_in.c_str(), real)) throw Error(root_in + ": does not exist");

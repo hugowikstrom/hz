@@ -16,7 +16,7 @@
 //   fast     quick to pack and to unpack
 //   normal   the default: takes its time packing, unpacks fast - no codec
 //            that decodes as slowly as it encodes
-//   small    after the size; the unpack is slow but spread over every core
+//   smal     after the size; the unpack is slow but spread over every core
 //   ultra    after the size alone: one stream per block, a large table,
 //            and an unpack that takes as long as the pack
 //
@@ -58,10 +58,14 @@ void help() {
 "  hz list    <archive.hz>          show the contents\n"
 "  hz test    <dir>                 pack, unpack, compare bit for bit\n"
 "\n"
+"  hz cf ARCHIVE DIR                tar's way: create, and with xf extract\n"
+"  hz xf ARCHIVE [-C TARGET]        (ARCHIVE may be - for a pipe), tf list\n"
+"  hz FILE, hz -d FILE.hz, hz -c    gzip's way; see hz with no arguments\n"
+"\n"
 "flags for pack:\n"
 "  --mode M     fast    quick to pack, quick to unpack\n"
 "               normal  the default: a slower pack, still a fast unpack\n"
-"               small   smaller; the unpack is slow, on every core\n"
+"               smal    smaller; the unpack is slow, on every core\n"
 "               ultra   smallest; unpacks as slowly as it packs\n"
 "               Model weights go to the weight coder in every mode.\n"
 "               modell: only codecs that decode at disk speed (no xz)\n"
@@ -152,7 +156,7 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "-h" || cmd == "--help") { help(); return 0; }
-    if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.3 (c++)\n"); return 0; }
+    if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.3.1 (c++)\n"); return 0; }
 
     // No subcommand: the gzip surface. `nvz file` packs, `nvz -d file.nv`
     // unpacks, and the flags mean what they mean in gzip.
@@ -161,7 +165,7 @@ int main(int argc, char **argv) {
     const bool is_list   = is_sub(cmd.c_str(), "list", "lista");
     const bool is_test   = is_sub(cmd.c_str(), "test", "prova");
     if (!is_pack && !is_unpack && !is_list && !is_test)
-        return hz::main_gzip(argc, argv);
+        return hz::tar_surface(argv[1]) ? hz::main_tar(argc, argv) : hz::main_gzip(argc, argv);
 
     hz::PackOpts o;
     std::vector<std::string> free_args;

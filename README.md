@@ -71,8 +71,9 @@ cat file | hz | ...    # no file name: standard in -> standard out
 
 `-c -d -f -k -l -q -r -S -t -v -V` and `-1`…`-9` mean what they mean in
 gzip. `-1`–`-3` select mode **fast**, `-4`–`-6` **normal**, `-7`–`-9`
-**small**; no digit is **normal** since 2.3 (it was **small**), and
-**ultra** is asked for by name, `--mode=ultra`. Exit status is gzip's:
+**smal**; no digit is **normal** since 2.3 (it was the smallest mode
+before), and **ultra** is asked for by name, `--mode=ultra`. The mode
+`smal` was spelled `small` until 2.3.1; that name is no longer accepted. Exit status is gzip's:
 0 success, 1 error, 2 warning.
 
 hZ's own flags: `-j/--jobs=N`, `--mode=`, `--codec=`, `--no-dedup`,
@@ -86,10 +87,28 @@ sorting between the files, which is most of the win. The source tree is
 **always** left in place; `-r` instead does gzip's literal thing, one file
 at a time.
 
+**tar's way works too**, because that is the other thing fingers know:
+
+```
+hz cf  src.hz src             # create
+hz xf  src.hz -C /target      # extract (into . without -C)
+hz tf  src.hz                 # list; tvf with modes, sizes and times
+hz cf - src | ssh host 'hz xf - -C /srv'      # - is a pipe
+tar cf - src | hz | ssh host 'hz -d | tar xf -'   # or as a filter, like gzip
+```
+
+`cf`, `xf`, `tf` are read as tar's with or without the dash, with `v`
+for names; `z`, `j`, `J` and `a` are accepted and mean nothing, since
+`czf` is typed by habit. One archive holds one directory or one file,
+and is unpacked whole — no members picked out. An archive is not a
+stream (the register is written last and read first), so a piped one is
+spooled through scratch space on the way. gzip's `-c -f` and `-t -f`
+have to be written apart; together they are tar's.
+
 **The subcommands** do the same work with explicit targets:
 
 ```
-hz pack   <dir> <archive.hz> [--mode fast|normal|small|ultra] [--codec ...] [-j N]
+hz pack   <dir> <archive.hz> [--mode fast|normal|smal|ultra] [--codec ...] [-j N]
 hz unpack <archive.hz> <target>
 hz list   <archive.hz>
 hz test   <dir>            # pack, unpack, compare bit for bit
@@ -228,20 +247,20 @@ call filter. On hz's own blocks:
 | `corpus/kod`, 58 196 050 B | 7 582 604 | 6 977 715 | **−8.0 %** | 64 s → 243 s |
 | `corpus/logg`, 238 699 136 B | 10 577 950 | 9 311 997 | **−12.0 %** | 73 s → 260 s |
 
-Whole archives in mode `small`, no `--codec`, every one unpacked and
+Whole archives in mode `smal`, no `--codec`, every one unpacked and
 compared against the source tree, and the old archives read back by the new
 binary. On the standard corpora the codec measures 1.481 bits/byte on
 Silesia (39 243 502 B, 20.8 % under `brotli -q 11`) against hzcm's 1.677,
 and 1.587 on enwik8 (19 842 422 B) against 1.713.
 
 The pack time is the honest cost: roughly 3.7× for 8–12 % of the bytes. Mode
-`small` exists to be smallest and already pays for whole extra compressions
+`smal` exists to be smallest and already pays for whole extra compressions
 to settle questions, so that is in character — but it is the reason mode
 `normal` does not touch this codec, and the reason the single-stream path is
 only taken below 64 MiB.
 
 The price is ~0.3 MB/s per stream against hzcm's ~1, which is why only mode
-`small` uses it, only on blocks where it wins the probe, and in parallel
+`smal` uses it, only on blocks where it wins the probe, and in parallel
 8 MiB shards on every block larger than one shard. hzcm stays in the binary: every archive ever written
 with it still unpacks, and `--codec hzcm` still forces it.
 
@@ -300,7 +319,7 @@ on one machine would stop being readable on another.
 ### 2.2: the same bytes in less time
 
 Every codec stream is what 2.1 wrote; what changed is how it is computed
-and how the work is spread. Mode `small`, 2.1 against 2.2 in turn on one
+and how the work is spread. Mode `smal`, 2.1 against 2.2 in turn on one
 machine, every archive unpacked and compared with its tree (2026-12-22;
 the first three are means of two rounds, the rest one round each):
 
@@ -342,11 +361,11 @@ cut, and a block above that into four times as many pieces. A worker
 does not get cheaper by it — DaVinci at level 5 reserves 320 MiB for an
 8 MiB shard and 368 for one of 32 — so a block so large that the memory
 gate was already the limit gains nothing: a 491 MB model file in mode
-`small` took 728 s and 317 s with 2.0 and 654 s and 327 s with 2.1. The three rungs
+`smal` took 728 s and 317 s with 2.0 and 654 s and 327 s with 2.1. The three rungs
 of the ladder (hzcm, DaVinci, Argus) are also asked at the same time in
 the probe instead of one after another; the decisions are the same.
 
-Mode `small`, no other option, the 2.0 binary against 2.1 on a quiet
+Mode `smal`, no other option, the 2.0 binary against 2.1 on a quiet
 machine, every archive unpacked and compared with the tree:
 
 | corpus | 2.0 bytes | 2.1 bytes | | 2.0 pack / unpack | 2.1 pack / unpack | unpack |
@@ -367,7 +386,7 @@ still the single stream, and `--codec hzcm` always is.
 The shard size is now written in the container (`NVCMP2`, `DVZP2`,
 `AGZP2`), so it can change again without a format change. 2.1 reads
 every archive 2.0 wrote; 2.0 does not read a sharded block written by
-2.1. The result tables further down carry mode `small` as 2.1 measured
+2.1. The result tables further down carry mode `smal` as 2.1 measured
 it on 2026-12-21; every other row is from 2026-12-18 on the same
 corpora.
 
@@ -402,8 +421,8 @@ writes upstream's bytes.
 |:--|:--|:--|
 | `fast` | zstd −3, no transforms | quick both ways; matches a plain `tar \| zstd -3` script (`-1` .. `-3`) |
 | `normal` | transforms on; zstd −19, covering-dictionary xz or the tensor container by probe; opaque blocks settled by the two-step rule. Never a codec that decodes as slowly as it encodes | **default** (`-4` .. `-6`): a slow pack, a fast unpack |
-| `small` | plus the context mixers where they win by 2 %, cut into parallel shards of 8 to 32 MiB; LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | after the size; the unpack is slow but runs on every core (`-7` .. `-9`) |
-| `ultra` | as `small`, but a context mixer codes each block as ONE stream with a table of up to 2 GiB, and is taken wherever it is smaller at all | after the size alone: unpacks as slowly as it packs, one core a block, and needs the table's memory again |
+| `smal` | plus the context mixers where they win by 2 %, cut into parallel shards of 8 to 32 MiB; LZMA with a covering dictionary as an extra candidate on opaque blocks, and a whole-block re-check when the probe's lead was thin | after the size; the unpack is slow but runs on every core (`-7` .. `-9`) |
+| `ultra` | as `smal`, but a context mixer codes each block as ONE stream with a table of up to 2 GiB, and is taken wherever it is smaller at all | after the size alone: unpacks as slowly as it packs, one core a block, and needs the table's memory again |
 | `gpu` | plus hzlz (GPU LZ77) in the probe | never — see the GPU section |
 | `modell` | Model files (GGUF, safetensors, whisper ggml): the weight coder — static models per tensor and rANS, nothing else under it; a file of 256 MiB and up is streamed, never held in memory. Everything else (streamed from 1 GiB): the tensor container, 32 MiB chunks, each de-interleaved, rank-coded or split into columns by trial, then zstd −22. No context mixer, no xz | model weights and training data — packed once, unpacked on every load |
 
@@ -411,17 +430,17 @@ A file of model weights (GGUF, safetensors, ggml) goes to the weight
 coder in all four modes, as a block of its own; `fast` skips the pass that
 learns record layouts. The modes differ on everything else.
 
-The difference between `normal` and `small` is time, not just codec
-choice: `small` pays for entire extra compressions to settle questions
+The difference between `normal` and `smal` is time, not just codec
+choice: `smal` pays for entire extra compressions to settle questions
 the sample cannot answer. That is why `normal` is the mode that wins on
-**time** against the established tools, and `small` the one that wins on
+**time** against the established tools, and `smal` the one that wins on
 **size**. `modell` is the one mode built around the *unpack* time; it has
 its own section below.
 
 ### 2.3: four modes, each a promise about time
 
 Until 2.3 the modes were steps on one scale and the default was its far
-end: `small`, whose unpack is fifty to a hundred times slower than
+end: `smal`, whose unpack is fifty to a hundred times slower than
 `normal`'s on text. Now each mode promises something about both
 directions, and the default is the one that unpacks fast.
 
@@ -429,7 +448,7 @@ directions, and the default is the one that unpacks fast.
 |:--|:--|:--|:--|
 | `fast` | as fast as the disk | as fast as the disk | zstd −3 and no transforms; the weight coder without the pass that learns record layouts |
 | `normal`, the default | takes its time | fast | the probe among zstd −19, xz with a covering dictionary and the tensor container; never a codec that decodes as slowly as it encodes |
-| `small` | long | slow, but on every core | adds the three context mixers where they win by 2 %, cut into shards of 8 to 32 MiB |
+| `smal` | long | slow, but on every core | adds the three context mixers where they win by 2 %, cut into shards of 8 to 32 MiB |
 | `ultra` | longest | as slow as the pack: one core and up to 2.4 GiB a block | a context mixer wherever it is smaller at all, each block ONE stream with a table of 512 MiB to 2 GiB |
 
 Every mode uses the cores there are. Blocks, shards, the weight coder's
@@ -444,11 +463,11 @@ block of its own beside whatever else the tree holds. Before 2.3 only
 model and 327 s unpacking it. Thirteen models, each packed and unpacked in every
 mode and every restore compared with its source (2026-12-22, the file in
 the page cache; zstd `-19 --long=27 -T0` and xz `-9e -T0` are from
-2026-12-20). `normal`, `small` and `ultra` came out within a few bytes of
+2026-12-20). `normal`, `smal` and `ultra` came out within a few bytes of
 each other on every file, so they share a column, and their time is the
 median of the three runs:
 
-| file | bytes | zstd −19 | xz −9e | `fast` | `normal` = `small` = `ultra` | pack: `fast` / the three | unpack: `fast` / the three |
+| file | bytes | zstd −19 | xz −9e | `fast` | `normal` = `smal` = `ultra` | pack: `fast` / the three | unpack: `fast` / the three |
 |:--|--:|--:|--:|--:|--:|--:|--:|
 | `deepseek-r1-1.5b-IQ3_M.gguf` | 876 941 408 | 860 503 833 | 860 635 044 | 837 698 723 | **829 922 739** | 6.5 s / 12 s | 1.1 s / 1.9 s |
 | `deepseek-r1-1.5b-Q6_K.gguf` | 1 464 178 784 | 1 445 834 678 | 1 448 674 368 | 1 408 053 440 | **1 387 639 466** | 13 s / 17 s | 2.0 s / 2.1 s |
@@ -476,9 +495,9 @@ with no flag at all the thirteen come out 13.8 % under their own size
 the disk writes.
 
 **Training data** is where the modes part (pack, unpack and the codecs
-chosen are `fast / normal / small / ultra`; seconds):
+chosen are `fast / normal / smal / ultra`; seconds):
 
-| file | bytes | `fast` | `normal` | `small` | `ultra` | pack, s | unpack, s | codecs |
+| file | bytes | `fast` | `normal` | `smal` | `ultra` | pack, s | unpack, s | codecs |
 |:--|--:|--:|--:|--:|--:|--:|--:|:--|
 | `corpus.jsonl` | 106 904 170 | 36 031 643 | 25 203 321 | 21 873 832 | **19 444 003** | 0.6 / 223 / 53 / 576 | 0.4 / 1.8 / 48 / 577 | zstd3 / xz9e-j0 / davinci-p / argus |
 | `qwen-u32.bin` | 50 583 516 | 17 660 663 | 11 627 076 | 11 627 078 | **10 451 749** | 0.3 / 66 / 63 / 294 | 0.2 / 1.3 / 1.0 / 236 | zstd3 / xz9e / xz9e / davinci |
@@ -487,7 +506,7 @@ chosen are `fast / normal / small / ultra`; seconds):
 | `tokens-u32.bin` | 157 401 868 | 35 193 414 | 20 532 953 | 20 347 267 | **18 087 576** | 0.7 / 196 / 290 / 848 | 0.6 / 2.0 / 76 / 636 | zstd3 / xz9e / davinci-p / davinci |
 | **sum** | 471 661 606 | 134 446 391 | 87 520 907 | 81 478 106 | 73 022 474 | | | |
 
-Against `normal`: `fast` +53.6 %, `small` −6.9 %, `ultra` −16.6 %.
+Against `normal`: `fast` +53.6 %, `smal` −6.9 %, `ultra` −16.6 %.
 `normal` now asks the tensor container in its probe and takes it where
 it is 2 % under zstd and xz: the short JSON lines are split into columns
 and come out 12.6 % smaller than 2.1 made them, in a third of the time.
@@ -500,19 +519,19 @@ Silesia.
 |:--|:--|--:|--:|--:|--:|:--|
 | source code | `fast` | 13 368 145 | +38.9 % | 1.4 s | 0.5 s | zstd3 |
 |  | `normal` | 9 624 423 |  | 54 s | 10 s | xz9e-j0 |
-|  | `small` | 7 529 283 | −21.8 % | 70 s | 64 s | argus-p |
+|  | `smal` | 7 529 283 | −21.8 % | 70 s | 64 s | argus-p |
 |  | `ultra` | 7 097 582 | −26.3 % | 376 s | 360 s | argus |
 | enwik8 | `fast` | 35 446 058 | +43.3 % | 0.5 s | 0.4 s | zstd3 |
 |  | `normal` | 24 735 442 |  | 141 s | 2.5 s | xz9e-j0 |
-|  | `small` | 21 508 503 | −13.0 % | 48 s | 63 s | davinci-p |
+|  | `smal` | 21 508 503 | −13.0 % | 48 s | 63 s | davinci-p |
 |  | `ultra` | 19 142 592 | −22.6 % | 541 s | 539 s | argus |
 | Silesia | `fast` | 66 233 374 | +36.9 % | 0.7 s | 0.4 s | 2×zstd3 |
 |  | `normal` | 48 380 400 |  | 109 s | 3.7 s | xz9e + xz9e-j0 |
-|  | `small` | 40 068 122 | −17.2 % | 110 s | 101 s | argus-p + davinci-p |
+|  | `smal` | 40 068 122 | −17.2 % | 110 s | 101 s | argus-p + davinci-p |
 |  | `ultra` | 38 920 348 | −19.6 % | 545 s | 549 s | argus + davinci |
 
-On text `normal` packs more slowly than `small`: its xz is one thread
-with a dictionary covering the whole block, where the shards of `small`
+On text `normal` packs more slowly than `smal`: its xz is one thread
+with a dictionary covering the whole block, where the shards of `smal`
 take every core. What `normal` buys is the other direction — enwik8 back
 in seconds, not a minute. `ultra` is the same bargain pushed the other
 way: the smallest archive, and every second of the pack paid again when
@@ -521,7 +540,7 @@ unpacking.
 **How large a table.** One stream over enwik8 instead of 8 MiB shards,
 by level (the table doubles with each):
 
-| level, table | DaVinci | Argus | against `small`'s 21 508 503 |
+| level, table | DaVinci | Argus | against `smal`'s 21 508 503 |
 |:--|--:|--:|--:|
 | 6, 512 MiB | 19 842 422 | 19 733 913 | −7.7 % / −8.3 % |
 | 7, 1 GiB | 19 523 094 | | −9.2 % |
@@ -597,7 +616,7 @@ columns (JSONL), or left alone (quantised weights).
 The decoder restores fp16 weights at 531 MiB/s on one core and about
 1,170 MiB/s on all of them; token ids at 278 MiB/s a core. A whole model,
 `bge-m3-FP16.gguf`: 1,157,671,200 → 968,128,658 bytes, 82 s to pack,
-4.1 s to unpack. It is not the smallest archive hz can make — `small` is,
+4.1 s to unpack. It is not the smallest archive hz can make — `smal` is,
 by 0.6 % on fp16 and 10 % on token ids — and a file has to fit in memory
 unless it is a model file, below.
 Report §4.7 has the times, what was tried and not built, and the limits.
@@ -724,7 +743,7 @@ never edit them by hand.
 | **hz fast** | 12.75 | 5.17× | −1.7 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 9.19 | 7.17× | −29.1 % | 47 s | 1 s | yes |
 | **hz normal** | 9.18 | 7.17× | −29.2 % | 47 s | 5 s | yes |
-| **hz small** | **7.18** | 9.17× | −44.6 % | 90 s | 68 s | yes |
+| **hz smal** | **7.18** | 9.17× | −44.6 % | 90 s | 68 s | yes |
 
 ### Images (PNG) — 435.7 MiB in 4 634 files
 
@@ -741,7 +760,7 @@ never edit them by hand.
 | **hz fast** | 283.61 | 1.54× | −22.7 % | 2 s | 1 s | yes |
 | **hz, tricks off** | 261.00 | 1.67× | −28.9 % | 42 s | 1 s | yes |
 | **hz normal** | 224.34 | 1.94× | −38.9 % | 130 s | 8 s | yes |
-| **hz small** | **214.67** | 2.03× | −41.5 % | 266 s | 11 s | yes |
+| **hz smal** | **214.67** | 2.03× | −41.5 % | 266 s | 11 s | yes |
 
 ### Photos (JPEG) — 25.1 MiB in 517 files
 
@@ -758,7 +777,7 @@ never edit them by hand.
 | **hz fast** | 25.10 | 1.00× | +0.3 % | 0 s | 0 s | yes |
 | **hz, tricks off** | 25.06 | 1.00× | +0.1 % | 3 s | 0 s | yes |
 | **hz normal** | 22.36 | 1.12× | −10.7 % | 3 s | 1 s | yes |
-| **hz small** | **22.35** | 1.12× | −10.7 % | 4 s | 2 s | yes |
+| **hz smal** | **22.35** | 1.12× | −10.7 % | 4 s | 2 s | yes |
 
 ### Images (GIF) — 13.1 MiB in 12 files
 
@@ -775,7 +794,7 @@ never edit them by hand.
 | **hz fast** | 3.55 | 3.68× | −72.9 % | 0 s | 0 s | yes |
 | **hz, tricks off** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 | **hz normal** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
-| **hz small** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
+| **hz smal** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 
 ### Film (h264/VP9) — 529.2 MiB in 72 files
 
@@ -792,7 +811,7 @@ never edit them by hand.
 | **hz fast** | 524.12 | 1.01× | +0.7 % | 3 s | 2 s | yes |
 | **hz, tricks off** | 513.61 | 1.03× | −1.4 % | 56 s | 2 s | yes |
 | **hz normal** | 513.62 | 1.03× | −1.4 % | 56 s | 2 s | yes |
-| **hz small** | 513.62 | 1.03× | −1.4 % | 67 s | 3 s | yes |
+| **hz smal** | 513.62 | 1.03× | −1.4 % | 67 s | 3 s | yes |
 
 ### Archives (zip/tar.gz) — 1 242.7 MiB in 47 files
 
@@ -809,7 +828,7 @@ never edit them by hand.
 | **hz fast** | 1,179.92 | 1.05× | −3.6 % | 8 s | 6 s | yes |
 | **hz, tricks off** | 1,225.33 | 1.01× | +0.1 % | 10 s | 6 s | yes |
 | **hz normal** | 1,162.43 | 1.07× | −5.1 % | 11 s | 6 s | yes |
-| **hz small** | **1,082.45** | 1.15× | −11.6 % | 1197 s | 48 s | yes |
+| **hz smal** | **1,082.45** | 1.15× | −11.6 % | 1197 s | 48 s | yes |
 
 ### Log files — 1 039.6 MiB in 36 files
 
@@ -826,7 +845,7 @@ never edit them by hand.
 | **hz fast** | 89.79 | 11.58× | +0.0 % | 8 s | 7 s | yes |
 | **hz, tricks off** | 40.66 | 25.57× | −54.7 % | 7400 s | 12 s | yes |
 | **hz normal** | 40.66 | 25.57× | −54.7 % | 5684 s | 11 s | yes |
-| **hz small** | **16.01** | 64.92× | −82.2 % | 659 s | 648 s | yes |
+| **hz smal** | **16.01** | 64.92× | −82.2 % | 659 s | 648 s | yes |
 
 ### Mixed project tree (symbios-3d) — 1 814.4 MiB in 15 139 files
 
@@ -842,7 +861,7 @@ never edit them by hand.
 | tar.xz -9e | 297.54 | 6.10× | −34.3 % | 289 s | 5 s | yes |
 | **hz fast** | 407.37 | 4.45× | −10.0 % | 14 s | 4 s | yes |
 | **hz normal** | 282.25 | 6.43× | −37.7 % | 315 s | 8 s | yes |
-| **hz small** | **279.10** | 6.50× | −38.4 % | 325 s | 207 s | yes |
+| **hz smal** | **279.10** | 6.50× | −38.4 % | 325 s | 207 s | yes |
 
 ### Silesia (standard corpus) — 202.1 MiB in 12 files
 
@@ -859,7 +878,7 @@ never edit them by hand.
 | **hz fast** | 63.17 | 3.20× | +0.0 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 46.14 | 4.38× | −26.9 % | 93 s | 3 s | yes |
 | **hz normal** | 46.14 | 4.38× | −26.9 % | 92 s | 2 s | yes |
-| **hz small** | **38.21** | 5.29× | −39.5 % | 164 s | 121 s | yes |
+| **hz smal** | **38.21** | 5.29× | −39.5 % | 164 s | 121 s | yes |
 
 ### enwik8 (standard corpus) — 95.4 MiB in 1 files
 
@@ -876,7 +895,7 @@ never edit them by hand.
 | **hz fast** | 33.80 | 2.82× | +0.0 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 23.59 | 4.04× | −30.2 % | 124 s | 2 s | yes |
 | **hz normal** | 23.59 | 4.04× | −30.2 % | 126 s | 2 s | yes |
-| **hz small** | **20.51** | 4.65× | −39.3 % | 104 s | 55 s | yes |
+| **hz smal** | **20.51** | 4.65× | −39.3 % | 104 s | 55 s | yes |
 
 <!-- SLUT TABELLER -->
 
@@ -950,7 +969,7 @@ window; `zstd -19` splits only once the corpus passes 128 MiB. gzip, bzip2
 and brotli have no parallel mode at all, and `pigz` — the parallel deflate
 — is the only tool here that uses the machine, at 14–15×.
 
-hZ gains 1.5–3.6× in `fast` and up to 4.3× in `small`, the latter from the
+hZ gains 1.5–3.6× in `fast` and up to 4.3× in `smal`, the latter from the
 hzcm-p shards. Archive size moves by at most 0.24 % between one thread and
 twenty-four, so none of it is bought with ratio.
 
@@ -1021,7 +1040,7 @@ symlinks; those are skipped with a warning and exit status 2.
 **One C++17 binary** (`src/cpp/`, ~430 kB): hzcm and hzjpg are linked in
 and executed as worker processes via `/proc/self/exe`; zstd, xz and zlib
 are called as in-process libraries. `normal` is the default mode since
-2.3 (it was `small`, Swedish alias `liten`, before).
+2.3 (it was `smal`, Swedish alias `liten`, before).
 
 ```
 src/cpp/main.cpp       command line and worker dispatch
@@ -1092,7 +1111,7 @@ outside that boundary.
   FSE is already ANS. The code lives in git history; the measurement is
   the answer.
 * **The context mixer is slow** — DaVinci ~0.3 MB/s per stream, hzcm ~1 —
-  and only mode `small` uses it.
+  and only mode `smal` uses it.
   A block larger than one shard is coded as `hzcm-p`, `davinci-p` or
   `argus-p` — independent shards of 8 to 32 MiB in parallel (32 MiB before 2.1,
   which cut enwik8 from 129/132 s pack/unpack to 49/43 s for +1.9 %).
@@ -1110,7 +1129,7 @@ outside that boundary.
 
 The tests of release 2.3 in one place — the suite, thirteen language
 models and five files of training data in all four modes, `ultra`
-against `small`, 2.2 against 2.1:
+against `smal`, 2.2 against 2.1:
 [report/hz-2.3-tests.md](report/hz-2.3-tests.md)
 ([PDF](report/hz-2.3-tests.pdf)). The report for 2.1, with a 42 GB model
 against zstd and xz:
@@ -1119,7 +1138,7 @@ against zstd and xz:
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 116 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 120 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

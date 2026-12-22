@@ -110,8 +110,8 @@ CONFIGS = {
    'max': (HZ + " pack {c} {a} -q --mode normal -j 24", HZ + " unpack {a} {u} -q -j 24"),
  },
  'nvz liten': {
-   '1':   (HZ + " pack {c} {a} -q --mode small -j 1",  HZ + " unpack {a} {u} -q -j 1"),
-   'max': (HZ + " pack {c} {a} -q --mode small -j 24", HZ + " unpack {a} {u} -q -j 24"),
+   '1':   (HZ + " pack {c} {a} -q --mode smal -j 1",  HZ + " unpack {a} {u} -q -j 1"),
+   'max': (HZ + " pack {c} {a} -q --mode smal -j 24", HZ + " unpack {a} {u} -q -j 24"),
  },
 }
 ORDER = list(CONFIGS)

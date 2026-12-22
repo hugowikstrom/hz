@@ -42,7 +42,7 @@ PACKERS = {
     'xz -9e':          ('xz -9e -T0 -c {f} > {a}', 'xz -dc -T0 {a} > {u}/{n}'),
     'hz fast':         (HZ + ' pack {d} {a} -q --mode fast', HZ + ' unpack {a} {u} -q'),
     'hz normal':       (HZ + ' pack {d} {a} -q --mode normal', HZ + ' unpack {a} {u} -q'),
-    'hz small':        (HZ + ' pack {d} {a} -q --mode small', HZ + ' unpack {a} {u} -q'),
+    'hz small':        (HZ + ' pack {d} {a} -q --mode smal', HZ + ' unpack {a} {u} -q'),
     'hz ultra':        (HZ + ' pack {d} {a} -q --mode ultra', HZ + ' unpack {a} {u} -q'),
     'hz modell':       (HZ + ' pack {d} {a} -q --mode modell', HZ + ' unpack {a} {u} -q'),
 }
