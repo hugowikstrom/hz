@@ -1,0 +1,237 @@
+# hyperZip 2.3 — test report
+
+*22 December 2026. Machine: Ryzen AI 9 HX 470, 24 threads, 28 GiB of
+memory, about 2 GHz, Linux. Every hz archive in this report was unpacked
+and compared with its source bit for bit.*
+
+## 1. Summary
+
+| what | result |
+|:--|:--|
+| the suite, `tests/test-all.sh` | 116 of 116 checks |
+| the three review flaws, `tests/flaws.sh` | remain fixed |
+| random trees, `tests/random-trees.py 30`, all four modes drawn | 30 of 30 bit-exact |
+| the default mode | `normal`: a slow pack, a fast unpack |
+| thirteen language models, four modes | the weight coder in every mode; `normal` = `small` = `ultra` in bytes, 6.0 % under zstd −19 and 4.7 % under xz −9e |
+| training data, five files, against `normal` | `fast` +53.6 %, `small` −6.9 %, `ultra` −16.6 % |
+| `ultra` against `small` | source code −5.7 %, enwik8 −11.0 %, Silesia −2.9 %; unpacks as slowly as it packs |
+| 2.2 against 2.1, mode `small` | the same bytes on eight corpora of nine, packed 1.0 to 1.6 times faster |
+| archives written by 2.0, 2.1 and 2.2 | unpack identically with 2.3 |
+| archives written by 2.3 in `normal`, `small` and `ultra` | unpack identically with 2.1 and 2.2 |
+
+## 2. Correctness
+
+* `tests/test-all.sh`: 116 checks — symlinks, åäö and newlines in
+  names, timestamps from 1985 and 2031, damaged archives, every codec's
+  round trip, the sharded containers of all three context mixers, and
+  each of the four modes over one tree. New in 2.3: a GGUF beside other
+  files goes to the weight coder in `fast`, `normal`, `small` and
+  `ultra`; the default is `normal` and takes no context mixer; `small`
+  cuts a mixer's block into shards where `ultra` codes it as one stream
+  and comes out smaller; JSON lines in `normal` come back. New in 2.2:
+  an input on which two of a context mixer's models share a table
+  bucket, which the vectorised counter update has to notice.
+* `tests/flaws.sh`: the three flaws of the first review, as regressions.
+* `tests/random-trees.py 30 --seed 20261222`: thirty random trees in modes
+  drawn from all four, packed, unpacked and compared.
+* The codec streams of 2.2 against 2.1: all twelve Silesia files through
+  DaVinci and through Argus, in the base build and the AVX2 build — 26 of
+  26 streams byte-identical. Argus' own matrix: 2 274 of 2 274. DaVinci's:
+  396 passed; the one that did not is a 32-bit build this machine has no
+  headers for.
+* Compatibility: archives written by 2.0, 2.1 and 2.2 unpack identically
+  with 2.3. Archives written by 2.3 in `normal` and in `small` unpack
+  identically with 2.1 and 2.2. An `ultra` archive holds a stream at
+  level 7 or 8 wherever a block is over 12 MiB; older binaries read the
+  level from the stream as 2.3 does.
+* An archive is the same bytes at any `-j`.
+
+## 3. The four modes
+
+Until 2.3 the modes were steps on one scale and the default was its far
+end: `small`, whose unpack is fifty to a hundred times slower than
+`normal`'s on text. Now each mode promises something about both
+directions, and the default is the one that unpacks fast.
+
+| mode | packing | unpacking | how |
+|:--|:--|:--|:--|
+| `fast` | as fast as the disk | as fast as the disk | zstd −3 and no transforms; the weight coder without the pass that learns record layouts |
+| `normal`, the default | takes its time | fast | the probe among zstd −19, xz with a covering dictionary and the tensor container; never a codec that decodes as slowly as it encodes |
+| `small` | long | slow, but on every core | adds the three context mixers where they win by 2 %, cut into shards of 8 to 32 MiB |
+| `ultra` | longest | as slow as the pack: one core and up to 2.4 GiB a block | a context mixer wherever it is smaller at all, each block ONE stream with a table of 512 MiB to 2 GiB |
+
+Every mode uses the cores there are. Blocks, shards, the weight coder's
+16 MiB parts and the tensor container's chunks queue for the same `-j`
+cores; in `ultra` it is the blocks that run side by side, because one
+stream of a context mixer is one core by nature.
+
+**Language models.** A GGUF, safetensors or ggml file is recognised by
+its first bytes and goes to the weight coder in all four modes, as a
+block of its own beside whatever else the tree holds. Before 2.3 only
+`--mode modell` did that, and the default spent 654 s packing a 491 MB
+model and 327 s unpacking it. Thirteen models, each packed and unpacked in every
+mode and every restore compared with its source (2026-12-22, the file in
+the page cache; zstd `-19 --long=27 -T0` and xz `-9e -T0` are from
+2026-12-20). `normal`, `small` and `ultra` came out within a few bytes of
+each other on every file, so they share a column, and their time is the
+median of the three runs:
+
+| file | bytes | zstd −19 | xz −9e | `fast` | `normal` = `small` = `ultra` | pack: `fast` / the three | unpack: `fast` / the three |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| `deepseek-r1-1.5b-IQ3_M.gguf` | 876 941 408 | 860 503 833 | 860 635 044 | 837 698 723 | **829 922 739** | 6.5 s / 12 s | 1.1 s / 1.9 s |
+| `deepseek-r1-1.5b-Q6_K.gguf` | 1 464 178 784 | 1 445 834 678 | 1 448 674 368 | 1 408 053 440 | **1 387 639 466** | 13 s / 17 s | 2.0 s / 2.1 s |
+| `deepseek-r1-1.5b-f16.gguf` | 3 560 416 352 | 2 669 268 955 | 2 491 857 284 | **2 324 034 778** | **2 324 034 779** | 19 s / 23 s | 6.1 s / 12 s |
+| `llama-3.2-1b-IQ4_XS.gguf` | 743 141 504 | 728 629 228 | 730 852 276 | 711 895 585 | **707 823 966** | 7.4 s / 13 s | 1.3 s / 1.6 s |
+| `llama-3.2-1b-Q4_K_M.gguf` | 807 694 464 | 789 006 270 | 791 563 212 | 766 506 844 | **760 636 753** | 8.2 s / 17 s | 1.3 s / 6.4 s |
+| `llama-3.2-1b-Q8_0.gguf` | 1 321 083 008 | 1 262 285 661 | 1 273 763 592 | 1 230 173 024 | **1 221 003 256** | 15 s / 21 s | 1.6 s / 2.0 s |
+| `mistral-7b-Q4_K_M.gguf` | 4 368 439 584 | 4 280 392 322 | 4 288 226 504 | 4 147 902 846 | **4 123 125 109** | 21 s / 42 s | 4.7 s / 10.0 s |
+| `phi-3-mini-q4.gguf` | 2 393 231 072 | 2 359 348 565 | 2 363 830 768 | 2 295 904 887 | **2 270 853 703** | 12 s / 28 s | 2.7 s / 6.6 s |
+| `qwen2.5-0.5b-bf16.safetensors` | 988 097 824 | 748 323 832 | 693 112 636 | **651 952 980** | **651 952 979** | 4.0 s / 4.3 s | 1.3 s / 5.8 s |
+| `qwen2.5-0.5b-q4_k_m.gguf` | 491 400 032 | 476 500 491 | 477 688 136 | 463 297 445 | **448 911 722** | 5.2 s / 17 s | 0.5 s / 3.9 s |
+| `smollm2-360m.safetensors` | 723 674 912 | 550 605 803 | 508 586 028 | **476 794 914** | **476 794 911** | 2.9 s / 3.9 s | 1.0 s / 2.9 s |
+| `tinyllama-1.1b-Q4_K_M.gguf` | 668 788 096 | 654 781 145 | 656 409 700 | 635 410 440 | **632 158 957** | 3.5 s / 9.0 s | 0.7 s / 1.6 s |
+| `tinyllama-1.1b-Q5_0.gguf` | 767 001 984 | 764 481 773 | 764 534 280 | 732 952 585 | **699 139 930** | 4.5 s / 15 s | 0.7 s / 3.0 s |
+| **sum** | 19 174 089 024 | 17 589 962 556 | 17 349 733 828 | 16 682 578 491 | 16 533 998 270 | | |
+
+That the three slower modes make the same archive of a model is a
+result, not an omission: neighbouring weights are
+independent — DaVinci gets 0.2 % under an order-0 model on them — so a
+slower mode has nothing more to look for. `fast` skips the pass that
+learns the layout of quantised records and comes out +0.9 % on the
+thirteen together; on unquantised floats it is the same archive. Packed
+with no flag at all the thirteen come out 13.8 % under their own size
+(6.0 % under zstd −19, 4.7 % under xz −9e) and unpack about as fast as
+the disk writes.
+
+**Training data** is where the modes part (pack, unpack and the codecs
+chosen are `fast / normal / small / ultra`; seconds):
+
+| file | bytes | `fast` | `normal` | `small` | `ultra` | pack, s | unpack, s | codecs |
+|:--|--:|--:|--:|--:|--:|--:|--:|:--|
+| `corpus.jsonl` | 106 904 170 | 36 031 643 | 25 203 321 | 21 873 832 | **19 444 003** | 0.6 / 223 / 53 / 576 | 0.4 / 1.8 / 48 / 577 | zstd3 / xz9e-j0 / davinci-p / argus |
+| `qwen-u32.bin` | 50 583 516 | 17 660 663 | 11 627 076 | 11 627 078 | **10 451 749** | 0.3 / 66 / 63 / 294 | 0.2 / 1.3 / 1.0 / 236 | zstd3 / xz9e / xz9e / davinci |
+| `short.jsonl` | 78 071 118 | 16 900 446 | 9 767 526 | 8 037 896 | **7 187 604** | 0.4 / 50 / 57 / 425 | 0.3 / 0.9 / 62 / 399 | zstd3 / tensor / argus-p / argus |
+| `tokens-u16.bin` | 78 700 934 | 28 660 225 | 20 390 031 | 19 592 033 | **17 851 542** | 0.5 / 106 / 140 / 481 | 0.3 / 2.0 / 41 / 352 | zstd3 / xz9e / davinci-p / davinci |
+| `tokens-u32.bin` | 157 401 868 | 35 193 414 | 20 532 953 | 20 347 267 | **18 087 576** | 0.7 / 196 / 290 / 848 | 0.6 / 2.0 / 76 / 636 | zstd3 / xz9e / davinci-p / davinci |
+| **sum** | 471 661 606 | 134 446 391 | 87 520 907 | 81 478 106 | 73 022 474 | | | |
+
+Against `normal`: `fast` +53.6 %, `small` −6.9 %, `ultra` −16.6 %.
+`normal` now asks the tensor container in its probe and takes it where
+it is 2 % under zstd and xz: the short JSON lines are split into columns
+and come out 12.6 % smaller than 2.1 made them, in a third of the time.
+On these token ids xz was the smaller and was kept.
+
+**Ordinary corpora**: source code (65.8 MiB in 6 916 files), enwik8 and
+Silesia.
+
+| corpus | mode | bytes | against `normal` | pack | unpack | codecs |
+|:--|:--|--:|--:|--:|--:|:--|
+| source code | `fast` | 13 368 145 | +38.9 % | 1.4 s | 0.5 s | zstd3 |
+|  | `normal` | 9 624 423 |  | 54 s | 10 s | xz9e-j0 |
+|  | `small` | 7 529 283 | −21.8 % | 70 s | 64 s | argus-p |
+|  | `ultra` | 7 097 582 | −26.3 % | 376 s | 360 s | argus |
+| enwik8 | `fast` | 35 446 058 | +43.3 % | 0.5 s | 0.4 s | zstd3 |
+|  | `normal` | 24 735 442 |  | 141 s | 2.5 s | xz9e-j0 |
+|  | `small` | 21 508 503 | −13.0 % | 48 s | 63 s | davinci-p |
+|  | `ultra` | 19 142 592 | −22.6 % | 541 s | 539 s | argus |
+| Silesia | `fast` | 66 233 374 | +36.9 % | 0.7 s | 0.4 s | 2×zstd3 |
+|  | `normal` | 48 380 400 |  | 109 s | 3.7 s | xz9e + xz9e-j0 |
+|  | `small` | 40 068 122 | −17.2 % | 110 s | 101 s | argus-p + davinci-p |
+|  | `ultra` | 38 920 348 | −19.6 % | 545 s | 549 s | argus + davinci |
+
+On text `normal` packs more slowly than `small`: its xz is one thread
+with a dictionary covering the whole block, where the shards of `small`
+take every core. What `normal` buys is the other direction — enwik8 back
+in seconds, not a minute. `ultra` is the same bargain pushed the other
+way: the smallest archive, and every second of the pack paid again when
+unpacking.
+
+**How large a table.** One stream over enwik8 instead of 8 MiB shards,
+by level (the table doubles with each):
+
+| level, table | DaVinci | Argus | against `small`'s 21 508 503 |
+|:--|--:|--:|--:|
+| 6, 512 MiB | 19 842 422 | 19 733 913 | −7.7 % / −8.3 % |
+| 7, 1 GiB | 19 523 094 | | −9.2 % |
+| 8, 2 GiB | 19 267 074 | 19 142 441 | −10.4 % / −11.0 % |
+| 9, 4 GiB | 19 076 601 | | −11.3 % |
+
+`ultra` stops at level 8 (a block over 48 MiB; level 7 from 12 MiB,
+level 6 below): the ninth buys one percent for twice the memory, and the
+unpack needs the same table. The level is written in the stream, so the
+reader asks for what the writer used.
+
+**Borrowing between shards.** A shard starts with a model that knows
+nothing, which is what sharding costs. Argus on 32 MiB as four 8 MiB
+shards, cold; then each later shard primed with the block's first
+megabyte before it codes; then all four primed with a megabyte sampled
+across the whole block (the sample's own cost left out, so this is the
+most that scheme can give); then as one stream:
+
+| 32 MiB of | cold shards | primed, first MiB | primed, spread MiB | one stream |
+|:--|--:|--:|--:|--:|
+| enwik8 | 7 179 017 | −1.2 % | −1.2 % | **−5.7 %** |
+| source code | 3 252 713 | −0.7 % | −0.7 % | **−5.7 %** |
+| mozilla (Silesia) | 8 871 883 | +0.2 % | −0.2 % | **−2.2 %** |
+
+A megabyte of borrowed patterns gets back a fifth of what the cut costs
+on text at best, and nothing on binaries, and every shard pays for running the
+model over it in both directions. What a shard is missing is not a
+sample of the others but all of them — which is what `ultra` gives it,
+at the price of the cores. Priming stays out.
+
+**Packing backwards, unpacking forwards.** Measured by reversing the
+bytes of 2 to 4 MiB samples and packing both:
+
+| sample | zstd −19 fwd / rev | xz −9e fwd / rev | DaVinci fwd / rev |
+|:--|--:|--:|--:|
+| wiki text | 629 795 / 631 019 | 611 088 / 614 504 | 482 910 / 487 187 |
+| mozilla | 1 228 356 / 1 232 417 | 1 196 260 / 1 190 340 | 1 145 291 / 1 131 337 |
+| logs | 71 699 / 69 402 | 56 900 / 57 296 | 34 358 / 47 332 |
+| token ids | 1 284 841 / 1 276 184 | 1 181 952 / 1 183 544 | 1 055 292 / 1 051 682 |
+| JSON lines | 1 155 305 / 1 156 671 | 1 128 940 / 1 132 324 | 877 812 / 887 895 |
+
+For the LZ codecs the direction is worth ±1 %, in either sign. For a
+context mixer it is worth up to 38 % the wrong way on logs, where a line
+is predicted by its beginning. And a stream cannot be written in one
+direction and read in the other: the decoder has to meet the bytes in
+the order the model learnt them, so reversing moves no work from the
+unpack to the pack. The asymmetry that does exist is the one `normal`
+is built on — analyse twice at pack time, write down what was found, and
+let the decoder look it up: the weight coder's fitted models, the rank
+table of the token ids, the columns of the JSON lines.
+
+## 4. 2.2: the same bytes in less time
+
+Every codec stream is what 2.1 wrote; what changed is how it is computed
+and how the work is spread. Mode `small`, 2.1 against 2.2 in turn on one
+machine, every archive unpacked and compared with its tree (the first
+three are means of two rounds, the rest one round each):
+
+| corpus | 2.1 bytes | 2.2 bytes | 2.1 pack / unpack | 2.2 pack / unpack |
+|:--|--:|--:|--:|--:|
+| `corpus/kod` | 7 529 283 | 7 529 283 | 81 s / 63 s | **52 s / 50 s** |
+| enwik8 | 21 508 503 | 21 508 503 | 85 s / 68 s | **56 s / 46 s** |
+| Silesia | 40 068 122 | 40 068 122 | 132 s / 108 s | **100 s / 97 s** |
+| `corpus/logg`, 1.1 GB | 16 790 577 | **16 037 193** | 516 s / 502 s | **452 s / 407 s** |
+| `corpus/png` | 222 103 734 | 222 103 734 | 266 s / 10 s | 266 s / 11 s |
+| `corpus/arkiv` | 1 135 031 099 | 1 135 031 099 | 1 068 s / 46 s | 1 058 s / 49 s |
+
+DaVinci and Argus read and train a bit's counters eight at a time and
+fetch the next nibble's table rows early; the probe asks four pieces of
+its sample at once; all blocks share the cores through one limit; the
+shard grows with the archive, from 8 MiB to 32.
+
+## 5. Limits
+
+* `ultra` needs its table again when unpacking: up to 2.4 GiB a block,
+  and as many blocks at once as memory lets through.
+* A context mixer's stream is one core. `ultra` is parallel across
+  blocks only; one 100 MB file is one core for nine minutes each way.
+* The times of the model files are one run each and mostly disk: a
+  3.5 GB model is written out again in the seconds shown.
+* The weight coder is the same in `normal`, `small` and `ultra`. Nothing
+  measured so far finds structure between neighbouring weights that a
+  slower mode could use.
+* The portable Python tool reads `normal` archives only where the probe
+  chose zstd or xz; `hz pack --portable` writes one it reads whole.

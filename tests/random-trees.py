@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HZ = ROOT / 'src' / 'hz'
-MODES = ['fast', 'normal', 'small']
+MODES = ['fast', 'normal', 'small', 'ultra']
 
 # Real PNGs and JPEGs from the corpus, if present — the transforms are the
 # part with the most to break, and synthetic data never touches them.

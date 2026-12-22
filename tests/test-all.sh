@@ -201,14 +201,14 @@ if [ -n "${HZ_TEST_SLOW:-}" ]; then
 fi
 # A tree of structured files must choose agz by itself, and must unpack.
 mkdir -p "$bits/agtree" && cp "$bits/rows.json" "$bits/rows.xml" "$bits/agtree/"
-if "$root/src/hz" pack "$bits/agtree" "$bits/agtree.hz" -q && "$root/src/hz" list "$bits/agtree.hz" | grep -q argus
+if "$root/src/hz" pack "$bits/agtree" "$bits/agtree.hz" --mode small -q && "$root/src/hz" list "$bits/agtree.hz" | grep -q argus
 then pass "agz: chosen for a tree of structured files"
 else fail "agz: not chosen for a tree of structured files"; fi
 rm -rf "$bits/agout"
 if "$root/src/hz" unpack "$bits/agtree.hz" "$bits/agout" -q && diff -r "$bits/agtree" "$bits/agout/agtree" >/dev/null 2>&1
 then pass "agz: the archive unpacks to the same tree"
 else fail "agz: the archive does not unpack to the same tree"; fi
-if HZ_NO_ARGUS=1 "$root/src/hz" pack "$bits/agtree" "$bits/agtree-dv.hz" -q && ! "$root/src/hz" list "$bits/agtree-dv.hz" | grep -q argus
+if HZ_NO_ARGUS=1 "$root/src/hz" pack "$bits/agtree" "$bits/agtree-dv.hz" --mode small -q && ! "$root/src/hz" list "$bits/agtree-dv.hz" | grep -q argus
 then pass "agz: HZ_NO_ARGUS=1 keeps DaVinci"
 else fail "agz: HZ_NO_ARGUS=1 was ignored"; fi
 
@@ -471,6 +471,42 @@ else fail "weights: an irregular ggml file did not come back"; fi
 # The same file as a block of its own, packed from a map and written out a
 # window of parts at a time: what a model larger than memory goes through.
 # HZ_ALONE_FROM brings the 256 MiB threshold down to a file a test can make.
+# The four modes are promises about time, and what they share: a file of
+# weights goes to the weight coder in each of them, among other files too.
+# normal, the default, takes no context mixer; small cuts one into shards;
+# ultra runs it as a single stream.
+mkdir -p "$bits/modes/t" && cp "$bits/modgg/m.gguf" "$bits/modes/t/" && cp "$bits/shard/t/words.txt" "$bits/modes/t/"
+modes_ok=1
+for m in fast normal small ultra; do
+    rm -rf "$bits/modes/o"
+    HZ_SHARD_MIB=1 "$hz" pack "$bits/modes/t" "$bits/modes/$m.hz" --mode $m -q \
+        && "$hz" list "$bits/modes/$m.hz" | grep -q ' weights ' \
+        && "$hz" unpack "$bits/modes/$m.hz" "$bits/modes/o" -q \
+        && diff -rq "$bits/modes/t" "$bits/modes/o/t" > /dev/null || { modes_ok=0; echo "        mode $m"; }
+done
+if [ $modes_ok = 1 ]; then pass "modes: a GGUF beside other files goes to the weight coder in fast, normal, small and ultra"
+else fail "modes: a mode lost the weight coder or the tree"; fi
+"$hz" pack "$bits/modes/t" "$bits/modes/default.hz" -q
+l() { "$hz" list "$bits/modes/$1.hz" | grep ' text '; }
+if "$hz" pack "$bits/modes/t" "$bits/modes/say.hz" | grep -q 'mode normal' \
+   && ! l default | grep -Eq 'davinci|argus|hzcm' && ! l normal | grep -Eq 'davinci|argus|hzcm'
+then pass "modes: the default is normal, and normal takes no context mixer"
+else fail "modes: the default mode is not normal, or normal took a context mixer"; fi
+if l small | grep -Eq '(davinci|argus|hzcm)-p ' && l ultra | grep -Eq '(davinci|argus|hzcm) ' \
+   && [ "$(stat -c%s "$bits/modes/ultra.hz")" -lt "$(stat -c%s "$bits/modes/small.hz")" ]
+then pass "modes: small cuts the mixer's block into shards, ultra codes it as one stream and is smaller"
+else fail "modes: small and ultra do not differ as they should"; fi
+if [ "$(stat -c%s "$bits/modes/fast.hz")" -ge "$(stat -c%s "$bits/modes/normal.hz")" ]
+then pass "modes: fast is not smaller than normal"
+else fail "modes: fast came out smaller than normal"; fi
+# Token ids and JSON lines reach the tensor container outside mode modell
+# too, where the probe finds it 2 % under zstd and xz.
+mkdir -p "$bits/modes/j" && cp "$bits/rows.jsonl" "$bits/modes/j/"
+if "$hz" pack "$bits/modes/j" "$bits/modes/j.hz" --mode normal -q \
+   && "$hz" unpack "$bits/modes/j.hz" "$bits/modes/jo" -q && cmp -s "$bits/rows.jsonl" "$bits/modes/jo/j/rows.jsonl"
+then pass "modes: JSON lines in mode normal come back ($("$hz" list "$bits/modes/j.hz" | awk '/block/{print $4}' | tr '\n' ' '))"
+else fail "modes: JSON lines in mode normal did not come back"; fi
+
 if HZ_ALONE_FROM=100000 "$hz" pack "$bits/modgg" "$bits/gg-str.hz" --mode modell -q \
    && same_block "$bits/gg.hz" "$bits/gg-str.hz" \
    && HZ_ALONE_FROM=100000 "$hz" unpack "$bits/gg-str.hz" "$bits/ggs.ut" -q \
@@ -686,7 +722,7 @@ chmod 700 "$t/empty-dir"
 # The gpu mode is tried only if the gpu part is built AND the device
 # answers. A machine without vulkan must run the rest of the suite without
 # seeing a single failure.
-modes="fast normal small"
+modes="fast normal small ultra"
 if [ -x "$root/src/hzgpu" ] && "$root/src/hzgpu" device --quiet >/dev/null 2>&1; then
     modes="$modes gpu"
 fi

@@ -6,7 +6,7 @@
 #
 # Three artifacts, all wrapping portable/hzpy.py (pure stdlib Python):
 #
-#   hz-$V.pyz          zipapp, runs anywhere:  python3 hz-2.2.pyz pack ...
+#   hz-$V.pyz          zipapp, runs anywhere:  python3 hz-2.3.pyz pack ...
 #   hz-$V-macos.tar.gz hz script + install.sh (-> /usr/local/bin or ~/.local/bin)
 #   hz-$V-windows.zip  hzpy.py + hz.cmd + install.ps1 (-> %LOCALAPPDATA%\Programs\hz)
 #
@@ -15,7 +15,7 @@
 # byte-identical and the published SHA256SUMS stays true.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-V=2.2
+V=2.3
 STAMP="2026-12-20 00:00:00"
 mkdir -p dist
 python3 packaging/build-portable.py "$V" "$STAMP"

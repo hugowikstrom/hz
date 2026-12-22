@@ -7,7 +7,7 @@
 namespace hz {
 
 struct PackOpts {
-    std::string mode = "small";     // fast | normal | small | gpu
+    std::string mode = "normal";    // fast | normal | small | ultra | modell | gpu
     bool dedup = true;
     bool transform = true;
     // Ablation flags, so each trick can be measured in isolation (the

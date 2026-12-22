@@ -35,7 +35,7 @@ struct Flags {
     // list, test, -r filtering), so existing archives keep working. -S
     // overrides the suffix that is WRITTEN, as in gzip.
     std::string suffix = ".hz";
-    PackOpts opts;                   // mode defaults to "small" — the smallest archive
+    PackOpts opts;                   // mode defaults to "normal"
 };
 
 int err(const std::string &m) { fprintf(stderr, "hz: %s\n", m.c_str()); return 1; }
@@ -44,9 +44,8 @@ int warn(const Flags &o, const std::string &m) {
     return 2;
 }
 
-// Level digits map onto the modes. Unlike gzip the default is the
-// smallest: whoever packs an archive almost always wants it small, and
-// hz's transforms are expensive once and cheap to unpack.
+// Level digits map onto the modes; no digit is `normal`.  ultra has no
+// digit: an unpack that slow is asked for by name.
 const char *level_mode(int n) { return n <= 3 ? "fast" : n <= 6 ? "normal" : "small"; }
 
 struct LongFlag { const char *name; char shortc; bool takes_value; };
@@ -73,8 +72,8 @@ void help_surface() {
     printf(
 "usage: hz [FLAG]... [FILE]...\n"
 "Packs and unpacks files and directory trees. With no flags each FILE is\n"
-"packed and the original replaced, just like gzip — but the default mode is\n"
-"`small`, the smallest hz can make. A directory becomes ONE archive of the\n"
+"packed and the original replaced, just like gzip. The default mode is\n"
+"`normal`: slow to pack, fast to unpack. A directory becomes ONE archive of the\n"
 "whole tree.\n"
 "\n"
 "  -c, --stdout       write to standard out, leave the files alone\n"
@@ -88,8 +87,8 @@ void help_surface() {
 "  -t, --test         verify the archive: unpack and compare to the register\n"
 "  -v, --verbose      say what happens\n"
 "  -1 .. -9           fast .. small: -1..-3 fast, -4..-6 normal, -7..-9 small\n"
-"                     (no digit: small, i.e. the smallest hz can make)\n"
-"      --mode=M       fast | normal | small (beats -1..-9; default small)\n"
+"                     (no digit: normal)\n"
+"      --mode=M       fast | normal | small | ultra (beats -1..-9)\n"
 "      --codec=C      force zstd3 | zstd19 | zstd22 | xz9e | nvcm | nvlz\n"
 "      --portable     archive readable by the stdlib Python tool on any OS\n"
 "      --no-dedup --no-transform -j N\n"
@@ -108,7 +107,7 @@ int apply(Flags &o, char shortc, const char *value) {
     case 'r': o.r = true; break;         case 'v': o.v++; break;
     case 'n': o.N = false; break;        case 'N': o.N = true; break;
     case 'h': help_surface(); exit(0);
-    case 'V': printf("hyperZip (hz) 2.2 (c++)\n"); exit(0);
+    case 'V': printf("hyperZip (hz) 2.3 (c++)\n"); exit(0);
     case 'L': printf("hz: original code; no terms beyond the source tree's.\n"); exit(0);
     case 'S': o.suffix = value && value[0] == '.' ? value : std::string(".") + (value ? value : ""); break;
     case 'M': o.opts.mode = value ? value : ""; break;

@@ -616,11 +616,20 @@ const CmRung *cm_named(const std::string &codec, bool *shards) {
 }
 
 Byte cm_code(const std::string &codec, const char *cmd, const u8 *d, size_t n, int threads, bool *mine,
-             size_t shard = 0) {
+             size_t shard = 0, int level = 0) {
     bool shards;
     const CmRung *r = cm_named(codec, &shards);
     if (!(*mine = r != nullptr)) return {};
-    if (!shards) return cm_run(r->tool, cmd, d, n, r->need(DV_LEVEL_MAX, n));
+    if (!shards) {
+        // One stream.  hzcm has no levels; the other two say theirs in byte
+        // 7 of the stream, which is what unpack budgets its memory by.
+        if (*cmd == 'p') {
+            const int lv = strcmp(r->tool, "hzcm") ? level : 0;
+            return cm_run(r->tool, cmd, d, n, r->need(lv ? lv : DV_LEVEL_MAX, n), lv);
+        }
+        const int h = n > 7 ? d[7] : 0;
+        return cm_run(r->tool, cmd, d, n, r->need(h >= 1 && h <= 9 ? h : DV_LEVEL_MAX, n));
+    }
     return *cmd == 'p' ? shard_compress(d, n, threads, *r, shard) : shard_decompress(d, n, threads, *r);
 }
 
@@ -1193,7 +1202,7 @@ Byte tsr_chunk_gated(const u8 *d, size_t n, size_t CH, size_t i, int stride, con
     const u64 need = TSR_PACK_NEED * (CH / TSR_CHUNK);
     const size_t off = i * CH;
     blake2b128(d + off, std::min(CH, n - off), sum);
-    Hold memory(nvcm_gate, need);
+    Hold memory(nvcm_gate, need), place(job_gate, 1);
     return tsr_chunk_pack(d + off, std::min(CH, n - off), stride, &ranks);
 }
 
@@ -1421,10 +1430,10 @@ void set_job_limit(int jobs) { job_gate.resize((u64)std::max(1, jobs)); }
 bool is_mixer(const std::string &codec) { bool shards; return cm_named(codec, &shards) != nullptr; }
 
 Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
-              int concurrent, size_t shard) {
+              int concurrent, size_t shard, int level) {
     if (codec == "ra")   return Byte(d, d + n);
     bool cm;
-    Byte mixed = cm_code(codec, "pack", d, n, threads, &cm, shard);
+    Byte mixed = cm_code(codec, "pack", d, n, threads, &cm, shard, level);
     if (cm) return mixed;
     if (codec == "tsr")  return tsr_compress(d, n, threads, 0);
     if (codec == "wts")  return wts_compress(d, n, wts_pack_threads(threads));
@@ -1482,7 +1491,8 @@ int wts_pack_threads(int threads) {
 
 // --- the probe --------------------------------------------------------------
 std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int threads,
-                         bool opaque, double *xz_margin, bool with_tensor) {
+                         bool opaque, double *xz_margin, bool with_tensor, bool ask_tensor,
+                         double cm_margin) {
     (void)threads;
     if (n == 0) return "ra";
 
@@ -1524,6 +1534,18 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
             if (rung_enabled(CM_LADDER[i]))
                 rung_asked[i] = std::async(std::launch::async, rung_probe, std::cref(CM_LADDER[i]),
                                            probe.data(), pn, n > PROBE_BYTES ? 4 : 1);
+    // Outside mode `modell` the tensor container is one candidate among the
+    // others: token ids and JSON lines are where it beats xz, and it decodes
+    // like zstd.  The rank table is fitted to the sample, as it would be to
+    // the block, and counted.
+    std::future<size_t> tensor_asked;
+    if (ask_tensor && !with_tensor && !opaque)
+        tensor_asked = std::async(std::launch::async, [&] {
+            TsrRanks ranks;
+            tsr_ranks_choose(probe.data(), pn, ranks);
+            const Byte c = tsr_chunk_pack(probe.data(), pn, 0, &ranks);
+            return c.size() + ((c[0] & TSR_TOK) && c[0] != TSR_JSL ? tsr_table(ranks).size() : 0);
+        });
     auto zstd_asked = std::async(std::launch::async, [&] { return zstd_compress("zstd19", probe.data(), pn, 1).size(); });
 
     // xz on the sample is the probe's most expensive item. Two measured
@@ -1555,7 +1577,12 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // Reference the expensive codecs must beat. With xz skipped (opaque
     // blocks) zstd stands in; spelled out because `std::min(zb, xb)` with
     // xb == 0 silently made the threshold unbeatable.
-    const size_t cheap_ref = xb ? std::min(zb, xb) : zb;
+    size_t cheap_ref = xb ? std::min(zb, xb) : zb;
+    // The container has to be 2 % under both to be taken: it is a transform
+    // to undo, and where it only ties, the plain stream is the better file.
+    const size_t tb = tensor_asked.valid() ? tensor_asked.get() : 0;
+    const bool tensor_leads = tb && (double)tb < (double)cheap_ref * 0.98;
+    if (tensor_leads) cheap_ref = tb;
 
     // The tensor candidate (mode `modell` only).  It is asked FIRST and
     // separately from the ladder, because it answers a different question:
@@ -1643,7 +1670,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     if ((double)best > pn * 0.98)  return "zstd3";
     // Every context mixer is far more expensive than zstd; require a real
     // margin on the sample before any of them is chosen at all.
-    if (cb && (double)cb < cheap_ref * CM_MARGIN) {
+    if (cb && (double)cb < cheap_ref * cm_margin) {
         // The ladder has won the block; now which rung.  Climb from the
         // cheapest, and step up only where the dearer model is 2 % under the
         // one held - so hzcm keeps a block DaVinci barely improves, and
@@ -1653,7 +1680,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         const CmRung *chosen = nullptr;
         for (size_t i = 0; i + 1 < CM_RUNGS; i++) {
             if (!rung_bytes[i]) continue;
-            if (!chosen || (double)rung_bytes[i] < (double)held * CM_MARGIN) {
+            if (!chosen || (double)rung_bytes[i] < (double)held * cm_margin) {
                 held = rung_bytes[i];
                 chosen = &CM_LADDER[i];
             }
@@ -1684,7 +1711,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         const CmRung &top = CM_LADDER[CM_RUNGS - 1];
         if (chosen && strcmp(chosen->codec, "dvz") == 0 && rung_enabled(top)) {
             const size_t ab = rung_bytes[CM_RUNGS - 1];
-            if (ab && (double)ab < (double)held * CM_MARGIN) return top.codec;
+            if (ab && (double)ab < (double)held * cm_margin) return top.codec;
         }
         if (chosen) return chosen->codec;
     }
@@ -1706,7 +1733,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // it every chunk gets zstd's strongest setting - the pack time is the
     // cheap side of this mode, and the decoder does not care which level
     // wrote the frame.
-    if (with_tensor) return "tsr";
+    if (with_tensor || tensor_leads) return "tsr";
     if (opaque) return "opak-eskalera";
     if (!xb || (double)xb >= zb * 0.995) return "zstd19";
     return j0 ? "xz9e-j0" : "xz9e";

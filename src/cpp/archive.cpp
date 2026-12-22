@@ -82,9 +82,10 @@ std::map<std::string, std::string> mode_codecs(const std::string &mode) {
         return {{"text","probe-tensor"},{"binar","probe-tensor"},{"png-ra","probe-tensor"},
                 {"png-rest","probe-tensor"},{"jpeg-rest","probe-tensor"},{"jpeg-kropp","ra"},
                 {"jpeg","probe-tensor"},{"opak","probe-tensor"},{"png","probe-tensor"}};
-    // small, the default mode: nvcm wherever it wins the probe. Unfolded
-    // image data (png-ra) is too voluminous for nvcm; that class probes
-    // zstd/xz.
+    // small and ultra: a context mixer wherever it wins the probe. Unfolded
+    // image data (png-ra) is too voluminous for one; that class probes
+    // zstd/xz.  What ultra does differently is in pack(): one stream per
+    // block instead of shards, a larger table, and no margin asked.
     return {{"text","probe-cm"},{"binar","probe-cm"},{"png-ra","probe"},{"png-rest","probe-cm"},
             {"jpeg-rest","probe-cm"},{"jpeg-kropp","ra"},{"jpeg","probe"},{"opak","probe"},
             {"png","probe"}};
@@ -354,6 +355,7 @@ std::string canonical_mode(const std::string &mode) {
     if (mode == "fast"   || mode == "snabb") return "fast";
     if (mode == "normal")                    return "normal";
     if (mode == "small"  || mode == "liten") return "small";
+    if (mode == "ultra")                     return "ultra";
     if (mode == "gpu")                       return "gpu";
     if (mode == "modell" || mode == "model")  return "modell";
     return "";
@@ -410,6 +412,23 @@ Register read_register(const std::string &archive) {
 // HZ_ALONE_FROM=BYTES moves the second threshold, for the tests: the path
 // has to be exercised by a file a test suite can afford to make.
 const u64 MAP_FROM   = (u64)64 << 20;
+const u64 WEIGHTS_FROM = (u64)64 << 10;     // below this a tensor file is not worth a block
+// ultra's table for one stream over n bytes, as DaVinci's level: 512 MiB at
+// level 6, twice that per level.  MEASURED on enwik8 as one stream, against
+// the 21 508 503 bytes mode `small` makes of it in 8 MiB shards:
+//
+//                 DaVinci       Argus        table     time
+//     level 6   19 842 422   19 733 913    512 MiB    497 s
+//     level 7   19 523 094                   1 GiB    513 s
+//     level 8   19 267 074   19 142 441      2 GiB    521 s
+//     level 9   19 076 601                   4 GiB
+//
+// Level 8 is where it stops: the ninth buys one percent for twice the
+// memory, and the unpack needs the same table - at 4 GiB a stream an
+// archive of several blocks could no longer run two of them at once.  A
+// small block gets a smaller table because it cannot fill a larger one.
+int ultra_level(u64 n) { return n > ((u64)48 << 20) ? 8 : n > ((u64)12 << 20) ? 7 : 6; }
+
 u64 alone_from() {
     static const u64 v = [] {
         const char *e = getenv("HZ_ALONE_FROM");
@@ -427,6 +446,10 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     auto t0 = std::chrono::steady_clock::now();
     int jobs = o.jobs > 0 ? o.jobs : std::min(24u, std::max(1u, std::thread::hardware_concurrency()));
     auto codecs = mode_codecs(o.mode);
+    // The two modes that are after the smallest archive.  ultra goes on
+    // where small stops for the sake of the unpack: see the modes in main.cpp.
+    const bool ultra = o.mode == "ultra", smallest = ultra || o.mode == "small";
+    wts_set_quick(o.mode == "fast");
     char real[4096];
     if (!realpath(root_in.c_str(), real)) throw Error(root_in + ": does not exist");
     std::string root = real;
@@ -617,7 +640,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // takes the last 5.8 %. The split also keeps memory down: a 32 MiB
     // block gets a 64 MiB dictionary instead of 256, and several encoders
     // then fit at once instead of the memory gate serializing them.
-    const bool fast_modes = (o.mode != "small");
+    const bool fast_modes = !smallest;
     auto cap_for = [&](const std::string &cls) {
         if (cls == "opak") return (u64)16 << 30;
         if (cls == "png-ra" && fast_modes && !o.block_cap) return (u64)32 << 20;
@@ -669,7 +692,21 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // once needs three times the file in memory.  A GGUF block of this kind
     // is then packed a window of parts at a time straight into the archive
     // (wts_compress_to), so that what the pack needs is the window.
+    //
+    // In every other mode the same goes for a file of weights, whatever its
+    // size: the weight coder reads the tensor table at the head of a block,
+    // so the file has to be one.  Which files those are is asked of their
+    // first bytes - the coder's own answer, not the name's.
+    std::vector<char> weights(objects.size(), 0);
+    if (o.mode != "modell" && o.codec.empty() && !o.portable)
+        parallel_for(objects.size(), jobs, [&](size_t k) {
+            const Object &ob = objects[k];
+            if (ob.size < WEIGHTS_FROM || ob.cls == "png" || ob.cls == "jpeg") return;
+            const Mapped m(root + "/" + ob.source);
+            weights[k] = wts_wants(m.p, m.n);
+        });
     auto alone = [&](const Object &ob) {
+        if (weights[(size_t)(&ob - objects.data())]) return true;
         return o.mode == "modell" && ob.size >= alone_from()
             && !(do_transform && (ob.cls == "png" || ob.cls == "jpeg"));
     };
@@ -695,7 +732,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 const std::string cls = o.class_blocks ? ob.cls : std::string("blandat");
                 nb.b.index = (u32)blocks.size();
                 nb.b.cls = cls;
-                nb.b.codec = codecs.count(cls) ? codecs[cls] : "probe";
+                nb.b.codec = weights[start + k] ? "wts" : codecs.count(cls) ? codecs[cls] : "probe";
                 nb.map = Mapped(root + "/" + ob.source);
                 if (nb.map.n != ob.size) throw Error(ob.source + ": file changed during packing");
                 ob.blk = nb.b.index; ob.off = 0; ob.len = nb.map.n;
@@ -744,6 +781,13 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // rest inherit the answer. This is a simplification: two blocks of
     // class `binar` could in principle want different codecs, but finding
     // out would mean paying the probe sixty times.
+    // Token ids and JSON lines turn up in any tree, so every mode that
+    // probes asks the tensor container too, of the classes they land in.
+    // ultra asks no margin of a context mixer: smaller is taken.
+    auto ask_tensor = [&](const std::string &cls) {
+        return !o.portable && o.mode != "fast" && o.mode != "gpu" && (cls == "text" || cls == "binar" || cls == "blandat");
+    };
+    const double cm_margin = ultra ? 1.0 : 0.98;
     std::map<std::string, std::pair<std::string, double>> probe_answer;
     {
         std::vector<size_t> firsts;      // one block per class that needs probing
@@ -762,7 +806,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             std::string chosen = choose_codec(b.data(), b.size(), cod == "probe-cm",
                                               cod == "probe-gpu", per_block,
                                               b.b.cls == "opak", &m,
-                                              cod == "probe-tensor");
+                                              cod == "probe-tensor", ask_tensor(b.b.cls), cm_margin);
             answers[i] = {chosen, m};
         });
         for (size_t i = 0; i < firsts.size(); i++)
@@ -791,7 +835,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             else cod = choose_codec(b.data(), b.size(), cod == "probe-cm",
                                     cod == "probe-gpu", per_block,
                                     b.b.cls == "opak", &margin,
-                                    cod == "probe-tensor");
+                                    cod == "probe-tensor", ask_tensor(b.b.cls), cm_margin);
         }
         // In mode `modell` the probe speaks for a whole class, but whether
         // a block has a tensor table is a fact about that block: a GGUF
@@ -837,7 +881,11 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // faster than it packs, so a block larger than one shard is cut into
         // several (codec.hpp has the measured trade-off).  --codec hzcm is
         // left alone: the forced name is the single-stream minimum.
-        if (is_mixer(cod) && b.size() > shard && !(cod == "nvcm" && !o.codec.empty())) cod += "-p";
+        //
+        // ultra does not cut: one stream sees the whole block, which is the
+        // most one shard can borrow from another, and it is given a table
+        // to match.  Blocks still run side by side.
+        if (is_mixer(cod) && !ultra && b.size() > shard && !(cod == "nvcm" && !o.codec.empty())) cod += "-p";
         if (cod == "opak-eskalera") {
             // Two questions, and the first one must be cheap.
             //
@@ -871,7 +919,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                     return compress("zstd22", b.data(), b.size(), per_block, concurrent); });
                 Byte lz;
                 std::string variant;
-                if (o.mode == "small" && !o.portable) {
+                if (smallest && !o.portable) {
                     variant = xz_variant(b.data(), b.size());
                     lz = compress(variant, b.data(), b.size(), per_block, concurrent);
                 }
@@ -915,7 +963,9 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             // matching memory peak.
             if (b.map.p) packed[k].assign(b.data(), b.data() + b.size()); else packed[k] = std::move(b.raw);
         } else {
-            packed[k] = compress(cod, b.data(), b.size(), is_mixer(cod) ? jobs : per_block, concurrent, shard);
+            const bool pooled = is_mixer(cod) || cod == "tsr" || cod == "wts";   // these queue for cores themselves
+            packed[k] = compress(cod, b.data(), b.size(), pooled ? jobs : per_block, concurrent, shard,
+                                 ultra ? ultra_level(b.size()) : 0);
             // The sample has a blind spot that costs percent. The probe
             // takes 4 MiB as eight disjoint pieces of the block — the right
             // construction for seeing what the data is, but it tears apart
@@ -942,7 +992,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             // flipped (the archive-corpus block, 8.2 %) the probe's lead
             // was under one percent. The threshold stands at eight percent,
             // with margin on the safe side.
-            if (o.mode == "small" && !o.portable && cod.rfind("xz9e", 0) != 0 && cod != "ra"
+            if (smallest && !o.portable && cod.rfind("xz9e", 0) != 0 && cod != "ra"
                 && margin < 0.08 && b.size() > (16u << 20)) {
                 std::string variant = xz_variant(b.data(), b.size());
                 Byte lz = compress(variant, b.data(), b.size(), per_block, concurrent);

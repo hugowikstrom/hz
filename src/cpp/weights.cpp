@@ -79,6 +79,10 @@
 namespace hz {
 namespace {
 
+// Mode `fast`: records are coded by the layouts the coder knows, and none
+// is learned.  MEASURED on a 491 MB Q4_K_M: 6.3 s against 13.1, 3.2 % larger.
+bool wts_quick = false;
+
 constexpr int    WTS_BITS = 12;            // frequencies sum to 1 << WTS_BITS
 constexpr u32    WTS_TOT  = 1u << WTS_BITS;
 constexpr u32    WTS_L    = 1u << 16;      // the rANS state lives in [L, L << 16)
@@ -1601,7 +1605,7 @@ typedef std::map<std::pair<u32, size_t>, WtsLayout> WtsLearned;      // by (type
 constexpr u32 WTS_PAIRS = 0x80000000u;      // on the type: the layout learned with second sources
 
 void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearned &out) {
-    if (getenv("HZ_NO_LEARN")) return;
+    if (wts_quick || getenv("HZ_NO_LEARN")) return;
     // every (type, record size) some part will try, with the bytes it has to learn from
     std::map<std::pair<u32, size_t>, u64> bytes;
     for (const WPart &p : parts) if (p.kind == WTS_RECORD)
@@ -1650,6 +1654,8 @@ void wts_learn_all(const u8 *d, std::vector<WPart> &parts, int threads, WtsLearn
 }
 
 }  // namespace
+
+void wts_set_quick(bool quick) { wts_quick = quick; }
 
 bool wts_wants(const u8 *d, size_t n) {
     u64 data_start = 0; std::vector<GTensor> ts;

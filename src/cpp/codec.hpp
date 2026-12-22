@@ -19,13 +19,15 @@ namespace hz {
 // context mixers it is an upper bound only: what runs is bounded by
 // set_job_limit(), so every block may be given all of them.
 // `shard` = the size the context mixers cut a block into; 0 for the default.
+// `level` = the table size of a context mixer's single stream (DaVinci's
+// and Argus's 1..9); 0 for the default.  It is written in the stream.
 //
 // `concurrent` = how many blocks are expected to be compressing at once. It
 // governs how large a dictionary xz may take: a dictionary that does not fit
 // in memory divided by the number of encoders serializes the packing instead
 // of shrinking the archive.
 Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
-              int concurrent = 1, size_t shard = 0);
+              int concurrent = 1, size_t shard = 0, int level = 0);
 Byte decompress(const std::string &codec, const u8 *d, size_t n, u64 raw_len,
                 int threads = 0);
 
@@ -51,13 +53,15 @@ std::string xz_variant(const u8 *d, size_t n);
 // (see the re-check in archive.cpp).
 std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int threads,
                          bool opaque = false, double *xz_margin = nullptr,
-                         bool with_tensor = false);
+                         bool with_tensor = false, bool ask_tensor = false,
+                         double cm_margin = 0.98);
 
 // wts, the weight coder (weights.cpp): static models per tensor and rANS,
 // with no general packer underneath.  wts_wants() says whether a block
 // starts with a tensor table the coder can read; the container decodes
 // whatever it was given, so the question is only ever about what pays.
 bool wts_wants(const u8 *d, size_t n);
+void wts_set_quick(bool quick);      // pack without learning record layouts: mode `fast`
 Byte wts_compress(const u8 *d, size_t n, int threads);
 Byte wts_decompress(const u8 *d, size_t n, u64 raw_len, int threads);
 // The same container to and from a file, a window of parts at a time: for a

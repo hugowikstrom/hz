@@ -1,4 +1,4 @@
-.TH HZ 1 "December 2026" "hz 2.2" "User commands"
+.TH HZ 1 "December 2026" "hz 2.3" "User commands"
 .SH NAME
 hz \- hyperZip, the content-aware archiver that knows what it is packing
 .SH SYNOPSIS
@@ -67,15 +67,24 @@ percent smaller than the rung below it. A dearer model has to pay for its
 time in bytes.
 .SH SUBCOMMAND FLAGS
 .TP
-.BI \-\-mode " fast|normal|small|modell|gpu"
-.B small
-(the default) produces the smallest archive hZ can make;
-.B normal
-skips the most expensive re-checks and is the mode that beats the best
-established tool on both size and time on most corpora;
+.BI \-\-mode " fast|normal|small|ultra|modell|gpu"
+Four promises about time.
 .B fast
-is deduplication and sorting with zstd \-3, matching a plain
-\fBtar | zstd \-3\fR pipeline in speed.
+is deduplication and sorting with zstd \-3: quick to pack, quick to unpack.
+.B normal
+(the default since 2.3) takes its time packing and unpacks fast: zstd, xz
+and the tensor container, never a codec that decodes as slowly as it
+encodes.
+.B small
+is after the size: a context mixer wherever it wins, cut into shards so
+that the slow unpack runs on every core.
+.B ultra
+is after the size alone: one stream per block with a table of up to
+2 GiB, every margin dropped, and an unpack that takes as long as the pack
+and needs the same memory.
+A file of model weights goes to the weight coder in all four; in
+.B fast
+without the pass that learns record layouts.
 .B modell
 (alias
 .BR model )
@@ -205,8 +214,12 @@ its time and permissions), \fBhz \-d\fR brings it back,
 .B \-c \-k \-l \-t \-r \-S \-f \-v
 and
 .B \-1..\-9
-mean what they mean in gzip. Two deliberate differences: the default level
-is the SMALLEST, and a directory operand becomes ONE archive of the whole
+mean what they mean in gzip. No digit is mode
+.BR normal ;
+.B ultra
+has no digit and is asked for with
+.BR \-\-mode=ultra .
+One deliberate difference: a directory operand becomes ONE archive of the whole
 tree, with the source tree always left in place.
 .SH HISTORY AND ALIASES
 The tool was born Swedish, named nvz until 2026-11-19, and published

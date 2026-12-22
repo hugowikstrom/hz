@@ -11,9 +11,16 @@
 // permanent aliases: published reports, measurement scripts and muscle
 // memory use them.
 //
-// The default mode is "small": whoever packs an archive almost always
-// wants it small, and nvz's transforms are expensive once and cheap to
-// unpack.
+// The modes are four promises about time, and one of them is the default:
+//
+//   fast     quick to pack and to unpack
+//   normal   the default: takes its time packing, unpacks fast - no codec
+//            that decodes as slowly as it encodes
+//   small    after the size; the unpack is slow but spread over every core
+//   ultra    after the size alone: one stream per block, a large table,
+//            and an unpack that takes as long as the pack
+//
+// A file of model weights goes to the weight coder in all four.
 //
 // The hidden subcommands `hzcm pack|unpack` and `hzjpg pack|unpack` are
 // worker entry points: nvz starts itself with them (see worker.cpp). They
@@ -52,9 +59,12 @@ void help() {
 "  hz test    <dir>                 pack, unpack, compare bit for bit\n"
 "\n"
 "flags for pack:\n"
-"  --mode M     fast | normal | small   (default small — the smallest archive)\n"
-"               modell: model weights and training data — slow to pack,\n"
-"               fast to unpack (no context mixer, no xz)\n"
+"  --mode M     fast    quick to pack, quick to unpack\n"
+"               normal  the default: a slower pack, still a fast unpack\n"
+"               small   smaller; the unpack is slow, on every core\n"
+"               ultra   smallest; unpacks as slowly as it packs\n"
+"               Model weights go to the weight coder in every mode.\n"
+"               modell: only codecs that decode at disk speed (no xz)\n"
 "  --codec C    force zstd3|zstd19|zstd22|xz9e|hzcm|davinci|argus|tensor|weights|hzlz\n"
 "  --portable   restrict to ra/xz and no transforms: the archive can then be\n"
 "               unpacked by the stdlib Python tool (portable/hzpy.py) on\n"
@@ -142,7 +152,7 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "-h" || cmd == "--help") { help(); return 0; }
-    if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.2 (c++)\n"); return 0; }
+    if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.3 (c++)\n"); return 0; }
 
     // No subcommand: the gzip surface. `nvz file` packs, `nvz -d file.nv`
     // unpacks, and the flags mean what they mean in gzip.

@@ -46,10 +46,10 @@ for k in "${corpora[@]}"; do
   if diff -rq "$src" "$unp/$k" >/dev/null; then ok7=true; else ok7=false; fi
   rm -rf "$unp" "$archive"
 
-  # --- nvz, the default mode ------------------------------------------------
+  # --- nvz, mode small (the default when this was measured) ------------------------------------------------
   nvarchive="$work/$k.nv"; rm -f "$nvarchive"
   t4=$(date +%s.%N)
-  "$root/src/hz" pack "$src" "$nvarchive" -q
+  "$root/src/hz" pack "$src" "$nvarchive" -q --mode small
   t5=$(date +%s.%N)
   bnv=$(stat -c%s "$nvarchive")
   unp="$work/out-$k"; rm -rf "$unp"; mkdir -p "$unp"
