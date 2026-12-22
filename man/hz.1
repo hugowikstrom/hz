@@ -1,4 +1,4 @@
-.TH HZ 1 "December 2026" "hz 2.1" "User commands"
+.TH HZ 1 "December 2026" "hz 2.2" "User commands"
 .SH NAME
 hz \- hyperZip, the content-aware archiver that knows what it is packing
 .SH SYNOPSIS
@@ -138,7 +138,7 @@ one shard that chooses a context mixer is coded in shards \(em
 .B davinci\-p
 or
 .B argus\-p
-in the register, independent 8 MiB streams packed and unpacked in
+in the register, independent streams of 8 MiB or more packed and unpacked in
 parallel.  A context mixer unpacks exactly as slowly as it packs, one bit
 at a time, so the number of shards is the unpack speed; a tree of several
 kinds of file loses under one percent to the cut, one kind of text all
@@ -300,7 +300,9 @@ and the checksum.
 .TP
 .B HZ_SHARD_MIB
 The size, in MiB from 1 to 256, of the shards a context mixer's block is
-cut into when packing; 8 without it. Smaller shards are more streams at
+cut into when packing. Without it the shard is 8 MiB, and in an archive
+that gives the context mixers more than 512 MiB it is a 64th of that
+amount, 32 MiB at most. Smaller shards are more streams at
 once and so a faster pack and unpack, and a larger archive: each shard
 starts with a model that knows nothing. The size is written into the
 archive, so unpacking needs no setting.

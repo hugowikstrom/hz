@@ -30,6 +30,8 @@
 
 #include "ag.h"
 #include "counter.h"
+#include <stdlib.h>
+#include <sys/mman.h>
 
 #define AG_SLOTS 15
 typedef struct {
@@ -52,32 +54,37 @@ typedef struct { AgBucket *b; U32 mask; U32 n; int exact; } AgTable;
  */
 #define AG_NIBSTATE 17
 
-static int ag_table_alloc_exact(AgTable *t, U32 nctx) {
-    t->n = nctx * AG_NIBSTATE;
-    t->mask = 0;
-    t->exact = 1;
-    t->b = (AgBucket *)calloc(t->n, sizeof(AgBucket));
-    if (!t->b) return 0;
-    for (U32 i = 0; i < t->n; i++)
-        for (int j = 0; j < AG_SLOTS; j++) {
-            t->b[i].c[j].p = 32768; t->b[i].c[j].pf = 128;
-        }
+/*
+ * Aligned, because calloc is not: a large calloc starts sixteen bytes into
+ * its first page, and every "one cache line" bucket then lay across two.  A
+ * big table also asks for huge pages, since a lookup is a random access and
+ * otherwise pays for a page walk as well as the miss.  Every bucket is
+ * written here, so huge pages cost no memory that would not be used anyway.
+ */
+static int ag_table_fill(AgTable *t, size_t n) {
+    const size_t bytes = n * sizeof(AgBucket), huge = (size_t)2 << 20;
+    void *p = NULL;
+    if (posix_memalign(&p, bytes >= huge ? huge : 64, bytes)) p = NULL;
+    t->b = (AgBucket *)p;
+    t->n = (U32)n;
+    if (!p) return 0;
+#ifdef MADV_HUGEPAGE
+    if (bytes >= huge) madvise(p, bytes, MADV_HUGEPAGE);     /* a wish only */
+#endif
+    AgBucket fresh = { 0 };                   /* unused, every p in the middle */
+    for (int j = 0; j < AG_SLOTS; j++) { fresh.c[j].p = 32768; fresh.c[j].pf = 128; }
+    for (size_t i = 0; i < n; i++) t->b[i] = fresh;
     return 1;
 }
-
+static int ag_table_alloc_exact(AgTable *t, U32 nctx) {
+    t->mask = 0;
+    t->exact = 1;
+    return ag_table_fill(t, (size_t)nctx * AG_NIBSTATE);
+}
 static int ag_table_alloc(AgTable *t, int bucket_log, int exact) {
-    size_t n = (size_t)1 << bucket_log;
-    t->mask = (U32)(n - 1);
-    t->n = (U32)n;
+    t->mask = (U32)(((size_t)1 << bucket_log) - 1);
     t->exact = exact;
-    t->b = (AgBucket *)calloc(n, sizeof(AgBucket));
-    if (!t->b) return 0;
-    /* calloc gives check 0 and p 0; p must start at the middle instead. */
-    for (size_t i = 0; i < n; i++)
-        for (int j = 0; j < AG_SLOTS; j++) {
-            t->b[i].c[j].p = 32768; t->b[i].c[j].pf = 128;
-        }
-    return 1;
+    return ag_table_fill(t, (size_t)1 << bucket_log);
 }
 static void ag_table_free(AgTable *t) { free(t->b); t->b = NULL; }
 
@@ -92,6 +99,18 @@ static inline AgBucket *ag_table_exact(AgTable *t, U32 idx) {
     return &t->b[idx < t->n ? idx : 0];
 }
 
+static inline U64 ag_table_mix(U32 h) { return (U64)h * 0x9E3779B97F4A7C15ull; }
+
+/*
+ * Ask for all three places a context can be in, well before it is looked up.
+ * Prefetching just before the lookup, as a first version did, only started
+ * the misses the next line then waited for.
+ */
+static inline void ag_table_prefetch(const AgTable *t, U32 h) {
+    U32 i = (U32)(ag_table_mix(h) >> 24) & t->mask;
+    for (U32 j = 0; j < 3; j++) __builtin_prefetch(&t->b[(i ^ j) & t->mask], 1, 3);
+}
+
 static inline AgBucket *ag_table_find(AgTable *t, U32 h) {
     /*
      * Index and check must come from DISJOINT bits of a well-mixed value.
@@ -100,7 +119,7 @@ static inline AgBucket *ag_table_find(AgTable *t, U32 h) {
      * collide in the index already agree on part of the check - which is
      * precisely the case the check exists to catch.
      */
-    U64 x = (U64)h * 0x9E3779B97F4A7C15ull;
+    U64 x = ag_table_mix(h);
     U32 i = (U32)(x >> 24) & t->mask;
     U16 chk = (U16)((x >> 48) | 1);          /* never 0, which means empty */
     AgBucket *best = NULL;

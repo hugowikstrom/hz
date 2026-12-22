@@ -295,13 +295,46 @@ scalar path is what ships, and the test suite checks that those bytes are
 identical to an upstream build with AVX-512 — otherwise an archive written
 on one machine would stop being readable on another.
 
+### 2.2: the same bytes in less time
+
+Every codec stream is what 2.1 wrote; what changed is how it is computed
+and how the work is spread. Mode `small`, 2.1 against 2.2 in turn on one
+machine, every archive unpacked and compared with its tree (2026-12-22;
+the first three are means of two rounds, the rest one round each):
+
+| corpus | 2.1 bytes | 2.2 bytes | 2.1 pack / unpack | 2.2 pack / unpack |
+|:--|--:|--:|--:|--:|
+| `corpus/kod` | 7 529 283 | 7 529 283 | 81 s / 63 s | **52 s / 50 s** |
+| enwik8 | 21 508 503 | 21 508 503 | 85 s / 68 s | **56 s / 46 s** |
+| Silesia | 40 068 122 | 40 068 122 | 132 s / 108 s | **100 s / 97 s** |
+| `corpus/logg`, 1.1 GB | 16 790 577 | **16 037 193** | 516 s / 502 s | **452 s / 407 s** |
+| `corpus/png` | 222 103 734 | 222 103 734 | 266 s / 10 s | 266 s / 11 s |
+| `corpus/arkiv` | 1 135 031 099 | 1 135 031 099 | 1 068 s / 46 s | 1 058 s / 49 s |
+
+Photos, GIFs and film came out byte for byte the same size, in times that
+differ by no more than seconds. Where xz or zstd does the work there was
+nothing to win.
+
+* **DaVinci and Argus** read and train a bit's counters eight at a time,
+  and fetch the next nibble's table rows while the last bit of this one is
+  coded. The tables are now aligned to cache lines, which `calloc` never
+  did, and ask for huge pages.
+* **The probe** cuts its sample in four and asks all pieces at once:
+  about 46 s became 9 s on `kod` on a busy machine. Every corpus chose the
+  codecs it chose before.
+* **The cores** are shared by all blocks through one limit, `-j`, instead
+  of split evenly between them in advance.
+* **The shard** grows with the archive: 8 MiB up to 512 MiB of
+  context-mixed data, then a 64th of it, 32 MiB at most. More shards than
+  that cost size and buy no time.
+
 ### 2.1: the shards are 8 MiB, and the probe asks everyone at once
 
 A context mixer decodes exactly as slowly as it encodes — every bit goes
 through the whole model before the next can be read — and its inner loop
-waits on memory, not on arithmetic: building hzcm for the machine's own
-instruction set, a prefetch pass over DaVinci's buckets and a lower level per shard were all
-measured and moved nothing. What can be had is more streams at once: a block
+waits on memory: building hzcm for the machine's own
+instruction set, a prefetch pass just before DaVinci's lookups and a lower level per shard were all
+measured and moved nothing (2.2 found that the prefetch has to start a bit earlier). What can be had is more streams at once: a block
 between 8 and 64 MiB, which used to be one stream on one core, is now
 cut, and a block above that into four times as many pieces. A worker
 does not get cheaper by it — DaVinci at level 5 reserves 320 MiB for an
@@ -899,7 +932,7 @@ outside that boundary.
 * **The context mixer is slow** — DaVinci ~0.3 MB/s per stream, hzcm ~1 —
   and only mode `small` uses it.
   A block larger than one shard is coded as `hzcm-p`, `davinci-p` or
-  `argus-p` — independent 8 MiB shards in parallel (32 MiB before 2.1,
+  `argus-p` — independent shards of 8 to 32 MiB in parallel (32 MiB before 2.1,
   which cut enwik8 from 129/132 s pack/unpack to 49/43 s for +1.9 %).
   `--codec hzcm` still forces the single-stream minimum. The shard curve
   is in `src/cpp/codec.hpp`.

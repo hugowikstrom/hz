@@ -1,9 +1,9 @@
 Argus, vendored into hz so this repository builds on its own.
 
 Upstream:  /home/hugo/argus  (GPL-2.0-or-later, same author; no commit yet -
-           the tree as it stood when its test suite passed, 2026-12-13)
+           the tree as it stood when its test suite passed, 2026-12-22)
 Model set: 1  (src/argus/ag.h, AG_MODELSET)
-Vendored:  2026-12-13
+Vendored:  2026-12-22
 
 Do not edit these files here.  Change them upstream, re-run the upstream
 test suite, and copy them over again: the bitstream is a format constant of

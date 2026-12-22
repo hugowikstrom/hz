@@ -227,6 +227,8 @@ typedef struct {
     U32 wordh;
     U32 ctx[DV_NDIR];            /* this byte's context hash per model */
     DvBucket *bk[DV_NDIR];
+    U8  seen[4096], serial;      /* spots two models in one bucket, below */
+    int shared_slot;
 
     U8  *buf; U32 bufmask; U32 pos;
     U64 c8;                      /* the eight most recent bytes */
@@ -252,7 +254,7 @@ typedef struct {
     U32 nwx[DV_NMIX];
     U32 nweight;
     DvApm apm1, apm2, apm3;
-    short (*w2)[DV_NFINAL];      /* the second mixing layer */
+    short (*w2)[DV_GROUP];      /* the second mixing layer */
 
     U32 c0, c0n;
     int bitpos;
@@ -378,7 +380,7 @@ static DvModel *dv_model_new(U64 blocklen, int level) {
      */
     if (!dv_apm_alloc(&m->apm1, 1024) || !dv_apm_alloc(&m->apm2, 4096)
         || !dv_apm_alloc(&m->apm3, 32 * 3 * 8)) { dv_model_free(m); return NULL; }
-    m->w2 = (short (*)[DV_NFINAL])calloc(256 * 8, sizeof(*m->w2));
+    m->w2 = (short (*)[DV_GROUP])calloc(256 * 8, sizeof(*m->w2));
     if (!m->w2) { dv_model_free(m); return NULL; }
     short f0 = (short)(65536 / DV_NFINAL);
     for (U32 i = 0; i < 256 * 8; i++)
@@ -410,6 +412,38 @@ static DvModel *dv_model_new(U64 blocklen, int level) {
 #endif
 #define DV_DROPPED(i) ((DV_DROPMASK >> (i)) & 1u)
 static DvBucket dv_void_bucket;
+
+static inline int dv_wordch(U8 c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+/*
+ * One bit before a nibble ends, seven bits of eight are known and the last is
+ * predicted (or known, when encoding), so the next nibble's buckets can be on
+ * their way while that bit is coded.  A wrong guess costs a prefetch and
+ * nothing else: nothing here is written, so no output depends on it.
+ */
+static void dv_prefetch_nibble(const DvModel *m, U32 nib) {
+    const U32 salt = nib * 0x85EBCA6Bu;
+    for (int i = DV_M_O1 + 1; i < DV_NDIR; i++)
+        dv_table_prefetch(&m->shared, m->ctx[i] + salt);
+}
+/* The same across the byte boundary, for the contexts that miss: the high
+ * orders, the words and the match indices.  Must mirror dv_byte(). */
+static void dv_prefetch_byte(const DvModel *m, U8 c) {
+#define DV_HASH(k) ((m->h[(k) - 1] + c + 1) * DV_PRIME[k])
+    for (int i = DV_M_O2; i <= DV_M_O16; i++)
+        dv_table_prefetch(&m->shared, DV_HASH(DV_ORDER_OF[i]));
+    U32 word = dv_wordch(c) ? m->wordh * 0x6F4F2F1Du + c + 1 : 0;
+    U32 prev = !word && m->wordh ? m->wordh : m->word_prev;
+    dv_table_prefetch(&m->shared, word * 0x2545F491u + 0x9E3779B1u);
+    dv_table_prefetch(&m->shared, (word ^ (prev * 0x1B873593u)) * 0xCC9E2D51u + 0xBBu);
+    dv_table_prefetch(&m->shared, ((U32)((m->c8 << 8) | c) & 0xF0F0F0F0u) * 0x27220A95u + 0x33u);
+    U32 a = DV_HASH(DV_MORD), b = DV_HASH(DV_MORD2);
+    __builtin_prefetch(&m->mindex[(a ^ (a >> 15)) & m->mmask], 1, 3);
+    __builtin_prefetch(&m->mindex2[(b ^ (b >> 13)) & m->mmask], 1, 3);
+    __builtin_prefetch(&m->ind2[((m->c8 & 0xff) << 8) | c], 1, 3);
+#undef DV_HASH
+}
 static void dv_set_buckets(DvModel *m) {
     U32 nib = m->c0;                         /* 1 at byte start, 16..31 later */
     U32 nibsel = nib == 1 ? 0 : nib - 15;    /* 0..16 */
@@ -425,23 +459,31 @@ static void dv_set_buckets(DvModel *m) {
             m->bk[i] = dv_table_find(&m->shared, m->ctx[i] + salt);
         }
     }
-    for (int i = 0; i < DV_NDIR; i++)
-        if (!DV_DROPPED(i)) __builtin_prefetch(m->bk[i], 1, 3);
+    /*
+     * Two models can land in ONE bucket: equal check words from different
+     * contexts.  Its counter must then be trained twice in a row, which a
+     * vector cannot do, so such a nibble takes the scalar path.  A stamp per
+     * bucket number finds every such pair; a false alarm only costs time.
+     */
+    m->serial++; m->shared_slot = 0;
+    for (int i = DV_M_O1 + 1; i < DV_NDIR; i++) {
+        if (DV_DROPPED(i)) { m->shared_slot = 1; continue; }
+        U8 *s = &m->seen[(size_t)(m->bk[i] - m->shared.b) & 4095];
+        m->shared_slot |= *s == m->serial;
+        *s = m->serial;
+    }
 }
 
 /* ---------------------------------------------------------------- one bit -- */
 
 static int dv_bit(DvModel *m, DvCoder *k, int encode, int bit_in) {
-    DvCounter *slot[DV_NVOTE];
+    DvCounter *slot[DV_NVOTE], *bank[DV_NDIR + 6];
     short st[DV_LANES] = { 0 };
     int si = (int)(m->c0n & 15) - 1;         /* 0..14 within the bucket */
 
-    for (int i = 0; i < DV_NDIR; i++) {
-        slot[i] = &m->bk[i]->c[si];
-        if (DV_DROPPED(i)) { st[i] = 0; st[DV_NVOTE + i] = 0; continue; }
-        st[i] = DV_STRETCH[dv_ctr_p(slot[i])];
-        st[DV_NVOTE + i] = dv_ctr_disagree(slot[i]);
-    }
+    for (int i = 0; i < DV_NDIR; i++) slot[i] = &m->bk[i]->c[si];
+    dv_bank_votes(slot, DV_NDIR, st, st + DV_NVOTE);
+    for (int i = DV_NMOD; i < DV_LANES; i++) st[i] = 0;
 
     /* The match model: the bit the earlier occurrence predicts, if any. */
     int mbit = -1;
@@ -497,7 +539,7 @@ static int dv_bit(DvModel *m, DvCoder *k, int encode, int bit_in) {
     int prm[DV_NMIX];
     for (int j = 0; j < DV_NMIX; j++) {
         w[j] = m->wx[j][wsel[j]];
-        prm[j] = dv_squash(dv_dot(st, w[j]) >> 16);
+        prm[j] = dv_squash(dv_dot(st, w[j], DV_LANES) >> 16);
     }
     int pr = prm[0];
 
@@ -506,42 +548,40 @@ static int dv_bit(DvModel *m, DvCoder *k, int encode, int bit_in) {
     int pr2 = dv_apm_p(&m->apm2, pr, (U32)(((m->c8 & 0xff) << 4) | (m->c0 & 15)), &lo2);
     int pr3 = dv_apm_p(&m->apm3, pr, mstate0 * 8 + (U32)m->bitpos, &lo3);
 
-    short f[DV_NFINAL];
+    short f[DV_GROUP] = { 0 };
     for (int j = 0; j < DV_NMIX; j++) f[j] = DV_STRETCH[prm[j]];
     f[DV_NMIX + 0] = DV_STRETCH[pr1];
     f[DV_NMIX + 1] = DV_STRETCH[pr2];
     f[DV_NMIX + 2] = DV_STRETCH[pr3];
     f[DV_NMIX + 3] = 256;                /* bias */
     short *w2 = m->w2[(m->c0 & 255) * 8 + (U32)m->bitpos];
-    int sum2 = 0;
-    for (int i = 0; i < DV_NFINAL; i++) sum2 += f[i] * w2[i];
-    int prf = dv_squash(sum2 >> 16);
+    int prf = dv_squash(dv_dot(f, w2, DV_GROUP) >> 16);
     int final = prf;
     if (final < 1) final = 1;
     if (final > 4094) final = 4094;
+
+    if ((m->bitpos & 3) == 3) {
+        U32 next = (m->c0 << 1) | (U32)(encode ? bit_in : final >> 11);
+        if (m->bitpos == 3) dv_prefetch_nibble(m, next);
+        else dv_prefetch_byte(m, (U8)next);
+    }
 
     int bit;
     if (encode) { bit = bit_in; dv_encode(k, final, bit); }
     else bit = dv_decode(k, final);
 
     /* Train both layers against their own error, then every vote. */
-    int err2 = ((bit << 12) - prf) * DV_MIXLR;
-    for (int i = 0; i < DV_NFINAL; i++) {
-        int d = (f[i] * err2 * 2) >> 16;
-        int nw = w2[i] + ((d + 1) >> 1);
-        if (nw > DV_WMAX) nw = DV_WMAX;
-        if (nw < -DV_WMAX) nw = -DV_WMAX;
-        w2[i] = (short)nw;
-    }
+    dv_train(w2, f, ((bit << 12) - prf) * DV_MIXLR, DV_GROUP);
     for (int j = 0; j < DV_NMIX; j++)
-        dv_train(w[j], st, ((bit << 12) - prm[j]) * DV_MIXLR);
-    for (int i = 0; i < DV_NDIR; i++)
-        if (!DV_DROPPED(i)) dv_ctr_update(slot[i], bit);
+        dv_train(w[j], st, ((bit << 12) - prm[j]) * DV_MIXLR, DV_LANES);
+    for (int i = 0; i < DV_NDIR; i++) bank[i] = slot[i];
+    bank[DV_NDIR + 0] = &m->apm1.t[lo1]; bank[DV_NDIR + 1] = bank[DV_NDIR + 0] + 1;
+    bank[DV_NDIR + 2] = &m->apm2.t[lo2]; bank[DV_NDIR + 3] = bank[DV_NDIR + 2] + 1;
+    bank[DV_NDIR + 4] = &m->apm3.t[lo3]; bank[DV_NDIR + 5] = bank[DV_NDIR + 4] + 1;
+    if (m->shared_slot) for (int i = 0; i < DV_NDIR + 6; i++) dv_ctr_update(bank[i], bit);
+    else dv_bank_update(bank, DV_NDIR + 6, bit);
     if (mbit >= 0) dv_ctr_update(slot[DV_M_MATCH], bit == mbit);
     if (mbit2 >= 0) dv_ctr_update(slot[DV_M_MATCH2], bit == mbit2);
-    dv_apm_update(&m->apm1, lo1, bit);
-    dv_apm_update(&m->apm2, lo2, bit);
-    dv_apm_update(&m->apm3, lo3, bit);
 
     if (mbit >= 0 && bit != mbit) m->mlen = 0;
     if (mbit2 >= 0 && bit != mbit2) m->mlen2 = 0;
@@ -606,8 +646,7 @@ static void dv_byte(DvModel *m, U8 c) {
 
     /* Word model: identifier characters extend the hash, anything else ends
      * the word. */
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9') || c == '_') {
+    if (dv_wordch(c)) {
         m->wordh = m->wordh * 0x6F4F2F1Du + c + 1;
     } else {
         if (m->wordh) m->word_prev = m->wordh;   /* remember the word just ended */
@@ -620,8 +659,9 @@ static void dv_byte(DvModel *m, U8 c) {
      * per byte, where hzcm recomputed every order from scratch and paid
      * about twenty-four.
      */
-    for (int i = DV_MAXORD; i >= 1; i--)
-        m->h[i] = (m->h[i - 1] + c + 1) * DV_PRIME[i];
+    U32 old[DV_MAXORD];
+    memcpy(old, m->h, sizeof old);
+    for (int i = 0; i < DV_MAXORD; i++) m->h[i + 1] = (old[i] + c + 1) * DV_PRIME[i + 1];
 
     for (int i = 0; i < DV_NDIR; i++) {
         int ord = DV_ORDER_OF[i];

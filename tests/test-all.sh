@@ -99,6 +99,24 @@ if cmp -s "$bits/ag.base" "$bits/ag.v3"
 then pass "agz: the baseline and the vector build emit the same bytes"
 else fail "agz: the two builds differ - the format has split"; fi
 
+# Two models can land in one hash bucket, and the vectorised counter update
+# must still train it twice.  These records make that happen where it shows:
+# a build without the check writes other bytes for them.
+python3 - "$bits/records" <<'PY'
+import random, sys
+r = random.Random(0); out = bytearray()
+recs = [bytes(r.randrange(256) for _ in range(12)) for _ in range(400)]
+while len(out) < 200000: out += r.choice(recs) + bytes([r.randrange(4)])
+open(sys.argv[1], 'wb').write(out[:200000])
+PY
+for c in davinci argus; do
+    HZ_NO_AVX2=1 "$root/src/hz" $c pack < "$bits/records" > "$bits/rec.base"
+    "$root/src/hz" $c pack < "$bits/records" > "$bits/rec.v3"
+    if cmp -s "$bits/rec.base" "$bits/rec.v3" && "$root/src/hz" $c unpack < "$bits/rec.v3" | cmp -s - "$bits/records"
+    then pass "$c: models sharing a bucket code alike in both builds"
+    else fail "$c: a shared bucket splits the two builds"; fi
+done
+
 # The ladder.  hzcm, DaVinci and Argus are rungs of one table (CM_LADDER in
 # codec.cpp), and the probe climbs it: a rung is taken only where it is 2 %
 # under the one below.  Which content wins which rung is a measurement and
@@ -157,6 +175,19 @@ rm -rf "$bits/shard/o"
 if ! "$root/src/hz" unpack "$bits/shard/bad.hz" "$bits/shard/o" -q 2>/dev/null
 then pass "shards: a container whose shard size does not match its count is refused"
 else fail "shards: a container with an implausible shard size was unpacked"; fi
+# The shard follows the amount of context-mixed data, and nothing else.
+cat > "$bits/shard/rule.cpp" <<'CC'
+#include "codec.hpp"
+int main() {
+    const unsigned long long M = 1ull << 20;
+    return !(hz::shard_for(0) == 8 * M && hz::shard_for(512 * M) == 8 * M && hz::shard_for(512 * M + 64) == 9 * M
+             && hz::shard_for(1024 * M) == 16 * M && hz::shard_for(2048 * M) == 32 * M && hz::shard_for(M * M) == 32 * M);
+}
+CC
+if ${CXX:-g++} -std=c++17 -I "$root/src/cpp" -o "$bits/shard/rule" "$bits/shard/rule.cpp" \
+   && env -u HZ_SHARD_MIB "$bits/shard/rule"
+then pass "shards: 8 MiB for small archives, a 64th of the mixed data after that, 32 MiB at most"
+else fail "shards: the size rule has changed"; fi
 # The first container version fixed the shard at 32 MiB, so reading one
 # takes a block larger than that through a context mixer: minutes.  Run
 # with HZ_TEST_SLOW=1.

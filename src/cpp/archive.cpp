@@ -32,6 +32,7 @@
 #include <unistd.h>
 #include <cstring>
 #include <algorithm>
+#include <future>
 #include <thread>
 #include <atomic>
 #include <mutex>
@@ -726,6 +727,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     std::vector<char> streamed(blocks.size(), 0);
     int per_block = std::max(1, jobs / std::max<int>(1, (int)blocks.size()));
     const int concurrent = std::min<int>((int)blocks.size(), jobs);
+    set_job_limit(jobs);
 
     // The codec probe runs per class, not per block.
     //
@@ -766,6 +768,17 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         for (size_t i = 0; i < firsts.size(); i++)
             probe_answer[blocks[firsts[i]].b.cls] = answers[i];
     }
+
+    // How much of the archive goes to the context mixers decides how large
+    // their shards are, so it is added up before any block is packed.
+    u64 mixed = 0;
+    for (const Building &b : blocks) {
+        const std::string cod = o.codec.empty() ? b.b.codec : o.codec;
+        const auto it = probe_answer.find(b.b.cls);
+        const bool asked = cod.rfind("probe", 0) == 0 && it != probe_answer.end();
+        if (is_mixer(asked ? it->second.first : cod)) mixed += b.size();
+    }
+    const size_t shard = shard_for(mixed);
 
     parallel_for(blocks.size(), jobs, [&](size_t k) {
         Building &b = blocks[k];
@@ -820,29 +833,11 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // and holding it twice starts to matter.
         if (b.map.p && (cod == "wts" || cod == "ra" || (cod == "tsr" && b.size() >= 4 * alone_from())))
             { b.b.codec = cod; streamed[k] = 1; return; }
-        // nvcm is single-threaded per stream, which made it the whole price
-        // of mode `small` on text in both directions. Blocks holding at
-        // least two shards are upgraded to nvcm-p: the same model in
-        // parallel independent shards (codec.cpp has the measured
-        // trade-off: +1.88 % on enwik8 for 3-4x pack and unpack). A forced
-        // --codec nvcm is left alone — the forced name is the single-stream
-        // minimum and stays what it says.
-        //
-        // "At least two shards" is what this always claimed and is now what
-        // it does. The test was >= 64 MiB, which is two FULL shards, so
-        // every block between 32 and 64 MiB was cut into two shards' worth
-        // of work and then run as one stream anyway, on one core, while the
-        // machine had eleven idle. MEASURED on corpus/kod (55 MiB, one
-        // block): 225.9 s -> 133.4 s, for +1.95 % size. The size is the
-        // honest half of the trade — a second shard starts from a cold
-        // model — and it is the same trade the >= 64 MiB blocks have been
-        // making since 2026-11-19.
-        if (cod == "nvcm" && o.codec.empty() && b.size() > shard_bytes())
-            cod = "nvcm-p";
-        if (cod == "dvz" && b.size() > shard_bytes())
-            cod = "dvz-p";
-        if (cod == "agz" && b.size() > shard_bytes())
-            cod = "agz-p";
+        // A context mixer is single-threaded per stream and unpacks no
+        // faster than it packs, so a block larger than one shard is cut into
+        // several (codec.hpp has the measured trade-off).  --codec hzcm is
+        // left alone: the forced name is the single-stream minimum.
+        if (is_mixer(cod) && b.size() > shard && !(cod == "nvcm" && !o.codec.empty())) cod += "-p";
         if (cod == "opak-eskalera") {
             // Two questions, and the first one must be cheap.
             //
@@ -870,7 +865,17 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 // Similarity between files exists, so the window decides:
                 // zstd -22 with its 2 GiB window is the right candidate;
                 // zstd -19 is dominated and skipped.
-                Byte costly = compress("zstd22", b.data(), b.size(), per_block, concurrent);
+                // It runs beside the xz pass below rather than before it;
+                // the two are compared in the order they always were.
+                auto costly_asked = std::async(std::launch::async, [&] {
+                    return compress("zstd22", b.data(), b.size(), per_block, concurrent); });
+                Byte lz;
+                std::string variant;
+                if (o.mode == "small" && !o.portable) {
+                    variant = xz_variant(b.data(), b.size());
+                    lz = compress(variant, b.data(), b.size(), per_block, concurrent);
+                }
+                Byte costly = costly_asked.get();
                 if (costly.size() < packed[k].size()) {
                     packed[k] = std::move(costly);
                     cod = "zstd22";
@@ -881,13 +886,9 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 // beat nvz with in section 3.6 of the report. The step is a
                 // full extra compression, worth 2.3 % on the archive corpus
                 // — affordable only in the mode that exists to be smallest.
-                if (o.mode == "small" && !o.portable) {
-                    std::string variant = xz_variant(b.data(), b.size());
-                    Byte lz = compress(variant, b.data(), b.size(), per_block, concurrent);
-                    if (lz.size() < packed[k].size()) {
-                        packed[k] = std::move(lz);
-                        cod = variant;
-                    }
+                if (!lz.empty() && lz.size() < packed[k].size()) {
+                    packed[k] = std::move(lz);
+                    cod = variant;
                 }
             } else {
                 // Film-like: half a percent to collect, not tens. zstd -19
@@ -914,7 +915,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             // matching memory peak.
             if (b.map.p) packed[k].assign(b.data(), b.data() + b.size()); else packed[k] = std::move(b.raw);
         } else {
-            packed[k] = compress(cod, b.data(), b.size(), per_block, concurrent);
+            packed[k] = compress(cod, b.data(), b.size(), is_mixer(cod) ? jobs : per_block, concurrent, shard);
             // The sample has a blind spot that costs percent. The probe
             // takes 4 MiB as eight disjoint pieces of the block — the right
             // construction for seeing what the data is, but it tears apart
@@ -1139,16 +1140,16 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                             std::chrono::duration<double>(now - last).count());
         last = now;
     };
-    // Blocks already run one per thread here, so each block's own shard
-    // pool gets what is left of the budget — with one block and -j 24
-    // that is 24 shards, with 24 blocks it is one shard each. Without
-    // the division a -j 1 unpack still spawned a pool per block.
+    // Every block may use every thread; set_job_limit() is what holds the
+    // total at -j, so the last block left gets the whole machine.  The
+    // tensor codecs keep their own pools and are given an even part.
+    set_job_limit(jobs);
     const int per_block_un = std::max(1, jobs / std::max<int>(1, (int)reg.blocks.size()));
     parallel_for(reg.blocks.size(), jobs, [&](size_t i) {
         if (streamed[i]) return;
         block_data[i] = decompress(reg.blocks[i].codec, packed[i].data(),
                                    packed[i].size(), reg.blocks[i].raw_len,
-                                   per_block_un);
+                                   is_mixer(reg.blocks[i].codec) ? jobs : per_block_un);
         if (block_data[i].size() != reg.blocks[i].raw_len)
             throw Error("block " + std::to_string(i) + ": wrong length after decompression");
         Byte().swap(packed[i]);
