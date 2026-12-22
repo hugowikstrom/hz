@@ -1023,7 +1023,20 @@ python3 portable/hzpy.py pack   mytree mytree.hz
 python3 portable/hzpy.py unpack mytree.hz out/
 python3 portable/hzpy.py list   mytree.hz
 python3 portable/hzpy.py test   mytree.hz
+
+python3 portable/hzpy.py cf mytree.hz mytree        # tar's way, as in hz
+python3 portable/hzpy.py xf mytree.hz -C out/ [MEMBER...]
+python3 portable/hzpy.py tf mytree.hz               # - is a pipe here too
 ```
+
+It reads archives with several members and picks members out, as hz
+does; it writes one directory or one file per archive. Since 2.3.2 it
+makes the same three refusals as the Linux binary before it writes
+anything: a name with `..` in it or an absolute one, a root outside the
+target, and a path that runs through a link the same archive creates.
+**Before 2.3.2 it did not** — an archive made to do so could write
+outside the directory it was unpacked into. Use 2.3.2 or later on
+archives you did not make yourself.
 
 It writes ordinary hZ v3 archives restricted to the codecs
 {ra, xz9e, xz9e-j0} with no transforms — the Linux hZ unpacks them bit
@@ -1141,7 +1154,7 @@ against zstd and xz:
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 122 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 125 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

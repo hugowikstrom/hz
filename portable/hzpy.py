@@ -6,6 +6,9 @@
     python3 hzpy.py unpack <archive.hz> <target-dir>
     python3 hzpy.py list   <archive.hz>
     python3 hzpy.py test   <archive.hz>
+    python3 hzpy.py cf <archive.hz> <dir>              tar's way, and
+    python3 hzpy.py xf <archive.hz> [-C <target>]      - for a pipe
+    python3 hzpy.py tf <archive.hz>
 
 WHY THIS EXISTS. The real hz is a Linux binary, fully optimized: libzstd
 and liblzma in process, fork-based workers, its own context-mixing codec.
@@ -470,9 +473,68 @@ def pack(root, archive, quiet=False, flat=False):
 
 # --- unpack -------------------------------------------------------------------
 
-def unpack(archive, target, quiet=False):
+def below(path):
+    """Does this name from a register stay under the target?  The empty
+    name is the root itself.  Not absolute, no ".." in it - and on Windows
+    a backslash is a separator and a colon names a drive or a stream, so
+    neither is taken in a name at all."""
+    if path.startswith("/") or "\\" in path or ":" in path or "\0" in path:
+        return False
+    return ".." not in path.split("/")
+
+
+def check_names(reg):
+    """The register is somebody else's bytes, and it says where files go.
+    The same three refusals as the Linux hz: a name outside the target, a
+    root outside it, and a path that runs through a link the same archive
+    creates."""
+    if not reg["flat"] and (not reg["root"] or "/" in reg["root"] or not below(reg["root"])):
+        raise NvzError("the archive names a root outside the target")
+    links = set()
+    for e in reg["entries"]:
+        if not below(e["path"]):
+            raise NvzError(e["path"] + ": the archive names a path outside the target")
+        if e["kind"] == "l":
+            links.add(e["path"])
+    for e in reg["entries"]:
+        parts = e["path"].split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in links:
+                raise NvzError(e["path"] + ": the archive writes through its own link")
+    for ob in reg["objects"]:
+        if not 0 <= ob["blk"] < len(reg["blocks"]):
+            raise NvzError("the register names a block that is not there")
+
+
+def listed_name(reg, e):
+    """An entry as `tf` prints it and as `xf` picks it."""
+    if reg["root"] == ".":
+        return e["path"]
+    return reg["root"] + "/" + e["path"] if e["path"] else reg["root"]
+
+
+def unpack(archive, target, quiet=False, members=()):
     say = (lambda *a: None) if quiet else (lambda *a: print(*a, flush=True))
     reg = read_register(archive)
+    check_names(reg)
+    # Members picked by name: 1 = unpack it, 2 = a directory on the way.
+    want = [1] * len(reg["entries"])
+    if members:
+        picks = [m.rstrip("/") if len(m) > 1 else m for m in members]
+        picks = [m[2:] if m.startswith("./") else m for m in picks]
+        hit = set()
+        for i, e in enumerate(reg["entries"]):
+            name = listed_name(reg, e)
+            want[i] = 0
+            for m in picks:
+                if name == m or name.startswith(m + "/"):
+                    want[i] = 1
+                    hit.add(m)
+                elif not want[i] and e["kind"] == "d" and (not name or m.startswith(name + "/")):
+                    want[i] = 2
+        for m in picks:
+            if m not in hit:
+                raise NvzError(m + ": not in the archive")
     say("  %d entries, %d blocks" % (len(reg["entries"]), len(reg["blocks"])))
     for ob in reg["objects"]:
         if ob["transform"]:
@@ -480,8 +542,15 @@ def unpack(archive, target, quiet=False):
                 "the archive holds PNG/JPEG-transformed objects, which only "
                 "the Linux hz can rebuild; repack with `hz pack --portable`")
     with open(archive, "rb") as f:
+        needed = set()
+        for i, e in enumerate(reg["entries"]):
+            if want[i] == 1 and e["kind"] == "f":
+                needed.add(reg["objects"][e["obj"]]["blk"])
         block_data = []
-        for b in reg["blocks"]:
+        for k, b in enumerate(reg["blocks"]):
+            if k not in needed:
+                block_data.append(b"")
+                continue
             f.seek(b["off"])
             data = decompress(b["codec"], f.read(b["clen"]))
             if len(data) != b["raw_len"]:
@@ -489,18 +558,21 @@ def unpack(archive, target, quiet=False):
                                % b["index"])
             block_data.append(data)
 
-    root_out = target if reg["flat"] else os.path.join(target, reg["root"])
+    # A root named "." is no directory of the archive's: its members go
+    # straight into the target, which keeps its own mode and time.
+    bare = reg["flat"] or reg["root"] == "."
+    root_out = target if bare else os.path.join(target, reg["root"])
     os.makedirs(target, exist_ok=True)
     status = 0
-    for e in reg["entries"]:
-        if e["kind"] != "d":
+    for i, e in enumerate(reg["entries"]):
+        if e["kind"] != "d" or not want[i]:
             continue
-        if reg["flat"] and not e["path"]:
+        if bare and not e["path"]:
             continue
         os.makedirs(os.path.join(root_out, e["path"].replace("/", os.sep)) if e["path"]
                     else root_out, exist_ok=True)
-    for e in reg["entries"]:
-        if e["kind"] == "d":
+    for i, e in enumerate(reg["entries"]):
+        if e["kind"] == "d" or want[i] != 1:
             continue
         path = os.path.join(root_out, e["path"].replace("/", os.sep))
         if e["kind"] == "l":
@@ -523,10 +595,11 @@ def unpack(archive, target, quiet=False):
         with open(path, "wb") as f:
             f.write(data)
         set_metadata(path, e["mode"], e["mtime_ns"], False)
-    for e in reversed(reg["entries"]):
-        if e["kind"] != "d":
+    for i in range(len(reg["entries"]) - 1, -1, -1):
+        e = reg["entries"][i]
+        if e["kind"] != "d" or want[i] != 1:
             continue
-        if reg["flat"] and not e["path"]:
+        if bare and not e["path"]:
             continue
         p = os.path.join(root_out, e["path"].replace("/", os.sep)) if e["path"] else root_out
         set_metadata(p, e["mode"], e["mtime_ns"], False)
@@ -559,10 +632,119 @@ def test_archive(archive):
         shutil.rmtree(d, ignore_errors=True)
 
 
+def tar_names(reg, out):
+    for e in reg["entries"]:
+        name = listed_name(reg, e)
+        if not name:
+            continue
+        if reg["flat"]:
+            if e["kind"] == "f":
+                print(e["path"], file=out)
+            continue
+        if e["kind"] == "l":
+            print("%s -> %s" % (name, e["target"]), file=out)
+        else:
+            print(name + ("/" if e["kind"] == "d" else ""), file=out)
+
+
+def tar_surface(word):
+    """cf, xf, tf - with or without the dash, v for names, and z j J a
+    accepted and meaning nothing - as in the Linux hz."""
+    w = word[1:] if word.startswith("-") and not word.startswith("--") else word
+    if not w or any(ch not in "cxtvfzjJa" for ch in w):
+        return False
+    if sum(w.count(ch) for ch in "cxt") != 1:
+        return False
+    return "f" in w or (word.startswith("-") and "x" in w)
+
+
+def main_tar(argv):
+    """hz cf ARCHIVE DIR | hz xf ARCHIVE [-C TARGET] [MEMBER...] | hz tf ARCHIVE;
+    ARCHIVE may be - for standard in or out."""
+    import shutil
+    import tempfile
+    bundle, rest = argv[1].lstrip("-"), list(argv[2:])
+    op = next(ch for ch in bundle if ch in "cxt")
+    verbose = "v" in bundle
+    archive = rest.pop(0) if "f" in bundle and rest else "-"
+    into, operands = None, []
+    while rest:
+        a = rest.pop(0)
+        if a == "-C" and rest:
+            into = rest.pop(0)
+        elif a == "-v":
+            verbose = True
+        elif a == "-q":
+            pass
+        elif a.startswith("-") and a != "-":
+            raise NvzError("unknown flag %s" % a)
+        else:
+            operands.append(a)
+    scratch = tempfile.mkdtemp(prefix="hzpy-")
+    try:
+        if op == "c":
+            if len(operands) != 1:
+                raise NvzError("this edition packs one directory or one file "
+                               "per archive: hz cf ARCHIVE DIR")
+            if archive != "-":
+                archive = os.path.abspath(archive)
+            if into:
+                os.chdir(into)
+            src = operands[0].rstrip("/\\") or operands[0]
+            out = os.path.join(scratch, "out.hz") if archive == "-" else archive
+            if os.path.isdir(src):
+                pack(src, out, quiet=True)
+            else:
+                d = os.path.join(scratch, "one")
+                os.mkdir(d)
+                shutil.copy2(src, os.path.join(d, os.path.basename(src)))
+                pack(d, out, quiet=True, flat=True)
+            if verbose:
+                tar_names(read_register(out), sys.stderr if archive == "-" else sys.stdout)
+            if archive == "-":
+                with open(out, "rb") as f:
+                    shutil.copyfileobj(f, sys.stdout.buffer)
+                sys.stdout.buffer.flush()
+            return 0
+        if archive == "-":
+            archive = os.path.join(scratch, "in.hz")
+            with open(archive, "wb") as f:
+                shutil.copyfileobj(sys.stdin.buffer, f)
+        reg = read_register(archive)
+        if op == "t":
+            tar_names(reg, sys.stdout)
+            return 0
+        target = into or "."
+        if not os.path.isdir(target):
+            raise NvzError(target + ": is not a directory")
+        if reg["flat"]:
+            name = next(e["path"] for e in reg["entries"] if e["kind"] == "f")
+            for m in operands:
+                if m != name:
+                    raise NvzError(m + ": not in the archive")
+            status = unpack(archive, target, quiet=True)
+        else:
+            status = unpack(archive, target, quiet=True, members=operands)
+        if verbose:
+            tar_names(reg, sys.stdout)
+        return status
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(__doc__.strip().split("\n\n")[0])
         return 0 if len(argv) >= 2 else 1
+    if tar_surface(argv[1]):
+        try:
+            return main_tar(argv)
+        except NvzError as e:
+            print("hzpy: %s" % e, file=sys.stderr)
+            return 1
+        except OSError as e:        # a file that is not there is not a traceback
+            print("hzpy: %s: %s" % (e.filename or "file", e.strerror or e), file=sys.stderr)
+            return 1
     cmd, args = argv[1], argv[2:]
     quiet = "-q" in args
     args = [a for a in args if a != "-q"]
@@ -579,6 +761,9 @@ def main(argv):
             return test_archive(args[0])
     except NvzError as e:
         print("hzpy: %s" % e, file=sys.stderr)
+        return 1
+    except OSError as e:
+        print("hzpy: %s: %s" % (e.filename or "file", e.strerror or e), file=sys.stderr)
         return 1
     print(__doc__.strip().split("\n\n")[0])
     return 1

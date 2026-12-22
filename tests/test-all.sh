@@ -999,6 +999,64 @@ else fail "the .nv legacy suffix"; fi
 ( cd "$y" && "$nv" -q tree && "$nv" -dcq tree.hz >/dev/null ) 2>/dev/null; [ "$?" = 1 ] \
     && pass "tree archive refuses to be written to stdout" || fail "a tree archive was poured into a stream"
 
+# --- the portable tool ---------------------------------------------------------
+# portable/hzpy.py is what macOS and Windows run.  It reads the same
+# register, so it owes the same refusals, and it speaks the same tar.
+printf '\nThe portable tool (portable/hzpy.py)\n'
+py="python3 $root/portable/hzpy.py"
+pw="$bits/py"; mkdir -p "$pw/src/a/sub" "$pw/src/b" "$pw/o1" "$pw/o2" "$pw/o3" "$pw/o4" "$pw/o5" "$pw/deep/target"
+cp "$bits/shard/t/words.txt" "$pw/src/a/x.txt"; echo deep > "$pw/src/a/sub/y.txt"; ln -s x.txt "$pw/src/a/lnk"
+echo other > "$pw/src/b/z.txt"; echo one > "$pw/src/f.txt"
+if ( cd "$pw/src" && $py cf ../p.hz a ) && "$hz" xf "$pw/p.hz" -C "$pw/o1" && diff -r "$pw/src/a" "$pw/o1/a" > /dev/null \
+   && ( cd "$pw/src" && "$hz" cf ../m.hz a b f.txt --portable ) && $py xf "$pw/m.hz" -C "$pw/o2" \
+   && diff -r "$pw/src" "$pw/o2" > /dev/null \
+   && [ "$($py tf "$pw/m.hz" | tr '\n' ' ')" = "$("$hz" tf "$pw/m.hz" | tr '\n' ' ')" ]
+then pass "portable: its archives unpack with hz, and hz --portable archives with it, members and all"
+else fail "portable: the two tools do not read each other's archives"; fi
+if $py xf "$pw/m.hz" -C "$pw/o3" a/sub b/z.txt && [ "$(cd "$pw/o3" && find . -type f | sort | tr '\n' ' ')" = "./a/sub/y.txt ./b/z.txt " ] \
+   && ( cd "$pw/src" && $py cf - a ) | $py xf - -C "$pw/o4" && diff -r "$pw/src/a" "$pw/o4/a" > /dev/null \
+   && ( cd "$pw/src" && $py cf ../s.hz f.txt ) && "$hz" xf "$pw/s.hz" -C "$pw/o5" && cmp -s "$pw/src/f.txt" "$pw/o5/f.txt" \
+   && ! $py xf "$pw/m.hz" -C "$pw/o5" nope 2>/dev/null && ! $py tf "$pw/missing.hz" 2>/dev/null
+then pass "portable: tar's cf, xf and tf, members picked out, a pipe, a single file"
+else fail "portable: the tar surface of the portable tool is not hz's"; fi
+# Three archives that write where nobody asked: a path with .. in it, a
+# root with .. in it, and a file below a link the archive itself creates.
+python3 - "$root/portable" "$pw" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import hzpy
+pw = sys.argv[2]
+real = hzpy.write_register
+def craft(name, change):
+    def w(reg):
+        change(reg)
+        return real(reg)
+    hzpy.write_register = w
+    hzpy.pack(os.path.join(pw, "src", "a"), os.path.join(pw, name), quiet=True)
+    hzpy.write_register = real
+def dotdot(reg):
+    for e in reg["entries"]:
+        if e["path"] == "x.txt": e["path"] = "../../escaped.txt"
+def root(reg):
+    reg["root"] = "../.."
+def link(reg):
+    for e in reg["entries"]:
+        if e["path"] == "sub" and e["kind"] == "d":
+            e["kind"], e["target"] = "l", os.path.join(pw, "deep")
+craft("dotdot.hz", dotdot); craft("root.hz", root); craft("link.hz", link)
+PY
+refused=0
+for bad in dotdot root link; do
+    rm -rf "$pw/deep"; mkdir -p "$pw/deep/target"
+    if ! $py unpack "$pw/$bad.hz" "$pw/deep/target" -q 2>/dev/null && ! $py xf "$pw/$bad.hz" -C "$pw/deep/target" 2>/dev/null \
+       && ! "$hz" unpack "$pw/$bad.hz" "$pw/deep/target" -q 2>/dev/null \
+       && [ -z "$(find "$pw/deep" -type f)" ] && [ ! -e "$pw/escaped.txt" ] && [ ! -e "$bits/escaped.txt" ]
+    then refused=$((refused+1)); fi
+done
+if [ "$refused" = 3 ]
+then pass "portable: an archive naming a path outside the target is refused, three ways, and nothing is written"
+else fail "portable: an archive wrote outside its target ($refused of 3 refused)"; fi
+
 printf '\n'
 if [ "$failed" -eq 0 ]; then printf 'Everything passed.\n\n'; else printf '%d tests failed.\n\n' "$failed"; fi
 exit $((failed > 0))

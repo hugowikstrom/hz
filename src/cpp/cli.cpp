@@ -566,13 +566,14 @@ int main_tar(int argc, char **argv) {
         else if (a == "--mode") po.mode = next(a);
         else if (a.rfind("--mode=", 0) == 0) po.mode = a.substr(7);
         else if (a.size() == 2 && a[1] >= '1' && a[1] <= '9') po.mode = level_mode(a[1] - '0');
+        else if (a == "--portable") po.portable = true;
         else if (a == "-h" || a == "--help") { help_surface(); return 0; }
         else return err("unknown flag -- '" + a + "'\nTry hz --help.");
     }
     const std::string mode = canonical_mode(po.mode);
     if (mode.empty()) return err("unknown mode " + po.mode);
     po.mode = mode;
-    if (po.mode == "fast") po.transform = false;
+    if (po.mode == "fast" || po.portable) po.transform = false;
     po.quiet = true;
     (void)quiet;
     const bool piped = archive == "-";

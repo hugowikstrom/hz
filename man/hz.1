@@ -163,7 +163,10 @@ transforms off. Such an archive can be unpacked by the pure-stdlib Python
 tool
 .B portable/hzpy.py
 on macOS and Windows \(em no libzstd, no hzcm, no deflate-engine
-dependency. Slower and somewhat larger; portability is the point.
+dependency. Slower and somewhat larger; portability is the point. The
+tool takes \fBcf\fR, \fBxf\fR and \fBtf\fR as hz does, and since 2.3.2
+refuses an archive that names a path outside its target; earlier
+editions of it did not.
 .TP
 .B \-\-no\-dedup
 Store every copy separately. Exists to measure what deduplication is worth.
