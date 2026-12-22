@@ -29,6 +29,14 @@ struct PackOpts {
     bool sum_whole = false;
     std::string codec;              // forced codec, empty = probe
     bool flat = false;              // single-file archive: the root is invisible on unpack
+    // Several things in one archive (hz cf a.hz dir1 dir2 file): the root is
+    // a scratch directory of links to them, followed, and it is named "." -
+    // unpacking puts the members straight into the target, as tar does.
+    bool follow_top = false;
+    std::string root_name;          // empty = the root directory's own name
+    // unpack: only these members, named as `hz tf` prints them; a directory
+    // brings what is under it. Empty = everything.
+    std::vector<std::string> members;
 };
 
 u64 pack(const std::string &root, const std::string &archive, const PackOpts &o);

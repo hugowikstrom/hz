@@ -99,8 +99,11 @@ tar cf - src | hz | ssh host 'hz -d | tar xf -'   # or as a filter, like gzip
 
 `cf`, `xf`, `tf` are read as tar's with or without the dash, with `v`
 for names; `z`, `j`, `J` and `a` are accepted and mean nothing, since
-`czf` is typed by habit. One archive holds one directory or one file,
-and is unpacked whole — no members picked out. An archive is not a
+`czf` is typed by habit. `hz cf a.hz dir1 dir2 file` puts several
+members in one archive and they unpack side by side; `hz xf a.hz dir1/x`
+picks members out by the names `tf` prints, decoding only the blocks
+they lie in. Members are stored under their last path component, so two
+of one name do not go in one archive. An archive is not a
 stream (the register is written last and read first), so a piped one is
 spooled through scratch space on the way. gzip's `-c -f` and `-t -f`
 have to be written apart; together they are tar's.
@@ -1138,7 +1141,7 @@ against zstd and xz:
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 120 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 122 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

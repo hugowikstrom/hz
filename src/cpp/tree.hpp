@@ -15,7 +15,9 @@ std::string classify(const std::string &path, const u8 *head, size_t n);
 
 // Walks the tree once and produces entries in a stable order. The number of
 // skipped special files (pipes, sockets, devices) is returned in *skipped*.
-std::vector<Entry> scan_tree(const std::string &root, size_t *skipped);
+// follow_top: a symlink directly under the root is read as what it points
+// at - the root is then a list of things to pack, not a tree of its own.
+std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool follow_top = false);
 
 // Restores an entry's metadata on disk: permissions and mtime. Files are
 // written by whoever holds the content; this only sets metadata.

@@ -1,4 +1,4 @@
-.TH HZ 1 "December 2026" "hz 2.3.1" "User commands"
+.TH HZ 1 "December 2026" "hz 2.3.2" "User commands"
 .SH NAME
 hz \- hyperZip, the content-aware archiver that knows what it is packing
 .SH SYNOPSIS
@@ -232,8 +232,10 @@ of \fB\-\fR is standard out or standard in, so
 \fBhz cf \- dir | ssh host 'hz xf \- \-C /srv'\fR
 moves a tree. tar's
 .BR z ", " j ", " J " and " a
-are accepted and mean nothing. One archive holds one directory or one
-file and is unpacked whole. gzip's \fB\-c \-f\fR and \fB\-t \-f\fR must be
+are accepted and mean nothing. Several operands after \fBcf\fR become
+members of one archive and unpack side by side; names after \fBxf\fR
+pick members out, as \fBtf\fR prints them. A member is stored under its
+last path component. gzip's \fB\-c \-f\fR and \fB\-t \-f\fR must be
 written apart; bundled they are tar's.
 .SH HISTORY AND ALIASES
 The tool was born Swedish, named nvz until 2026-11-19, and published

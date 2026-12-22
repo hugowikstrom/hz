@@ -51,7 +51,7 @@ std::string classify(const std::string &path, const u8 *head, size_t n) {
     return "binar";
 }
 
-std::vector<Entry> scan_tree(const std::string &root, size_t *skipped) {
+std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool follow_top) {
     std::vector<Entry> entries;
     *skipped = 0;
 
@@ -85,7 +85,7 @@ std::vector<Entry> scan_tree(const std::string &root, size_t *skipped) {
             std::string r = rel.empty() ? nm : rel + "/" + nm;
             std::string f = root + "/" + r;
             struct stat s2;
-            if (lstat(f.c_str(), &s2) != 0) continue;
+            if ((follow_top && rel.empty() ? stat(f.c_str(), &s2) : lstat(f.c_str(), &s2)) != 0) continue;
             i64 mt = (i64)s2.st_mtim.tv_sec * 1000000000 + s2.st_mtim.tv_nsec;
             if (S_ISLNK(s2.st_mode)) {
                 // A symlink to a directory must be caught here: testing

@@ -11,7 +11,7 @@
 # missing binaries rather than silently packaging them).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-V=2.3.1
+V=2.3.2
 ARCH=$(dpkg --print-architecture)
 # make -q asks the build system itself whether the binaries are current.
 make -q src/hz src/hzcm src/hzjpg 2>/dev/null \

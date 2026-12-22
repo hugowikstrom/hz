@@ -510,7 +510,21 @@ if ( cd "$tw/src" && "$hz" cf - d ) | "$hz" xf - -C "$tw/o2" && diff -r "$tw/src
    && tar cf - -C "$tw/src" d | "$hz" | "$hz" -d | tar tf - | grep -q '^d/sub/b.txt$'
 then pass "pipes: hz cf - | hz xf -, one file through czf, and tar | hz | hz -d | tar"
 else fail "pipes: an archive did not survive a pipe"; fi
-if ! "$hz" xf "$tw/d.hz" member 2>/dev/null && ! "$hz" cf "$tw/two.hz" "$tw/src" "$tw/o1" 2>/dev/null \
+# Several members in one archive unpack side by side, into a target that
+# keeps its own mode; members are picked out by the names tf prints.
+mkdir -p "$tw/m/a/sub" "$tw/m/b" "$tw/p1" "$tw/p2" "$tw/p3"; chmod 750 "$tw/p1"
+cp "$bits/shard/t/words.txt" "$tw/m/a/x.txt"; echo deep > "$tw/m/a/sub/y.txt"; echo other > "$tw/m/b/z.txt"; echo one > "$tw/m/f.txt"
+if ( cd "$tw/m" && "$hz" cf ../m.hz a b f.txt ) && "$hz" xf "$tw/m.hz" -C "$tw/p1" \
+   && diff -r "$tw/m" "$tw/p1" > /dev/null && [ "$(stat -c %a "$tw/p1")" = 750 ] \
+   && [ "$("$hz" tf "$tw/m.hz" | tr '\n' ' ')" = "f.txt a/ a/x.txt a/sub/ a/sub/y.txt b/ b/z.txt " ]
+then pass "tar surface: several members in one archive, unpacked side by side"
+else fail "tar surface: several members did not come back as they went in"; fi
+if "$hz" xf "$tw/m.hz" -C "$tw/p2" a/sub b/z.txt && [ "$(cd "$tw/p2" && find . -type f | sort | tr '\n' ' ')" = "./a/sub/y.txt ./b/z.txt " ] \
+   && ( cd "$tw/m" && "$hz" cf - a b ) | "$hz" xf - -C "$tw/p3" b && [ "$(cd "$tw/p3" && find . -type f)" = "./b/z.txt" ] \
+   && "$hz" xf "$tw/d.hz" -C "$tw/p3" d/sub/b.txt && [ -f "$tw/p3/d/sub/b.txt" ] && [ ! -e "$tw/p3/d/a.txt" ]
+then pass "tar surface: members picked out by name, from a file and from a pipe"
+else fail "tar surface: picking members out did not give those and only those"; fi
+if ! "$hz" xf "$tw/d.hz" member 2>/dev/null && ! ( cd "$tw" && "$hz" cf two.hz m/a p1/a ) 2>/dev/null \
    && ( cd "$tw" && "$hz" -c -f -k src/d/a.txt | "$hz" -d | cmp -s - src/d/a.txt )
 then pass "tar surface: what it does not do is refused, and gzip's -c -f is still gzip's"
 else fail "tar surface: a refusal is missing, or it took gzip's flags"; fi

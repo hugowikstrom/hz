@@ -456,7 +456,10 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     auto say = [&](const std::string &s) { if (!o.quiet) { printf("%s\n", s.c_str()); fflush(stdout); } };
 
     size_t skipped = 0;
-    std::vector<Entry> entries = scan_tree(root, &skipped);
+    std::vector<Entry> entries = scan_tree(root, &skipped, o.follow_top);
+    if (o.root_name == "." && !entries.empty()) {   // the scratch root has no mode or time worth keeping
+        entries[0].mode = 0755; entries[0].mtime_ns = 0;
+    }
     if (skipped)
         fprintf(stderr, "  warning: %zu special files (pipes/sockets/devices) were skipped\n", skipped);
 
@@ -1042,7 +1045,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     }
     Register reg;
     reg.version = 3;                 // v3: short hash, epoch time, selectable register codec
-    reg.root = root.substr(root.find_last_of('/') + 1);
+    reg.root = o.root_name.empty() ? root.substr(root.find_last_of('/') + 1) : o.root_name;
     reg.flat = o.flat;
     time_t now = time(nullptr);
     reg.created_epoch = (i64)now;
@@ -1137,8 +1140,50 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                 throw Error("the register names a block that is not there");
         }
     }
-    std::string root_out = reg.flat ? target : target + "/" + reg.root;
+    // A root named "." is no directory of the archive's: its members go
+    // straight into the target, and the target keeps its mode and time.
+    const bool bare = reg.flat || reg.root == ".";
+    std::string root_out = bare ? target : target + "/" + reg.root;
     say(strf("  %zu entries, %zu blocks", reg.entries.size(), reg.blocks.size()));
+
+    // Members picked by name.  want: 1 = unpack it, 2 = a directory on the
+    // way to something picked, created but left without mode and time.
+    // Only the blocks the picked files lie in are decoded.
+    std::vector<char> want(reg.entries.size(), 1), needed(reg.blocks.size(), 1);
+    if (!o.members.empty()) {
+        std::vector<std::string> picks;
+        for (std::string m : o.members) {
+            while (m.size() > 1 && m.back() == '/') m.pop_back();
+            if (m.rfind("./", 0) == 0) m = m.substr(2);
+            picks.push_back(m);
+        }
+        std::vector<char> hit(picks.size(), 0);
+        for (size_t i = 0; i < reg.entries.size(); i++) {
+            const Entry &e = reg.entries[i];
+            const std::string name = reg.flat ? archived_name(reg) : reg.root == "." ? e.path
+                                   : e.path.empty() ? reg.root : reg.root + "/" + e.path;
+            want[i] = 0;
+            for (size_t k = 0; k < picks.size(); k++) {
+                const std::string &m = picks[k];
+                if (name == m || (name.size() > m.size() && name.compare(0, m.size(), m) == 0 && name[m.size()] == '/'))
+                    { want[i] = 1; hit[k] = 1; }
+                else if (!want[i] && e.kind == Kind::Dir
+                         && (name.empty() || (m.size() > name.size() && m.compare(0, name.size(), name) == 0 && m[name.size()] == '/')))
+                    want[i] = 2;
+            }
+        }
+        for (size_t k = 0; k < picks.size(); k++)
+            if (!hit[k]) throw Error(picks[k] + ": not in the archive");
+        std::fill(needed.begin(), needed.end(), 0);
+        for (size_t i = 0; i < reg.entries.size(); i++) {
+            const Entry &e = reg.entries[i];
+            if (want[i] != 1 || e.kind != Kind::File || e.obj < 0 || (size_t)e.obj >= reg.objects.size()) continue;
+            const Object &ob = reg.objects[(size_t)e.obj];
+            needed[ob.blk] = 1;
+            if (!ob.transform.empty()) needed[ob.rblk] = 1;
+        }
+    }
+    auto wanted = [&](const Entry &e) { return want[(size_t)(&e - reg.entries.data())]; };
 
     // Each block is decompressed once and kept in memory while the files
     // are written out.
@@ -1172,7 +1217,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     }
     std::vector<Byte> packed(reg.blocks.size());
     for (size_t i = 0; i < reg.blocks.size(); i++) {
-        if (streamed[i]) continue;
+        if (streamed[i] || !needed[i]) continue;
         packed[i].resize(reg.blocks[i].clen);
         if (fseeko(f, (off_t)reg.blocks[i].off, SEEK_SET) != 0 ||
             fread(packed[i].data(), 1, packed[i].size(), f) != packed[i].size())
@@ -1196,7 +1241,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     set_job_limit(jobs);
     const int per_block_un = std::max(1, jobs / std::max<int>(1, (int)reg.blocks.size()));
     parallel_for(reg.blocks.size(), jobs, [&](size_t i) {
-        if (streamed[i]) return;
+        if (streamed[i] || !needed[i]) return;
         block_data[i] = decompress(reg.blocks[i].codec, packed[i].data(),
                                    packed[i].size(), reg.blocks[i].raw_len,
                                    is_mixer(reg.blocks[i].codec) ? jobs : per_block_un);
@@ -1208,8 +1253,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
 
     // Directories first, in order, so everything has somewhere to go.
     for (const Entry &p : reg.entries) {
-        if (p.kind != Kind::Dir) continue;
-        if (reg.flat && p.path.empty()) continue;   // the root dir belongs to the archive, not the target
+        if (p.kind != Kind::Dir || !wanted(p)) continue;
+        if (bare && p.path.empty()) continue;       // the root dir belongs to the archive, not the target
         std::string s = p.path.empty() ? root_out : root_out + "/" + p.path;
         if (mkdir(s.c_str(), 0700) != 0 && errno != EEXIST)
             throw Error(s + ": cannot create");
@@ -1221,7 +1266,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // so the only shared state is the blocks, which are only read.
     std::vector<const Entry*> file_entries;
     for (const Entry &q : reg.entries)
-        if (q.kind != Kind::Dir) file_entries.push_back(&q);
+        if (q.kind != Kind::Dir && wanted(q) == 1) file_entries.push_back(&q);
     parallel_for(file_entries.size(), jobs, [&](size_t fi) {
         const Entry &p = *file_entries[fi];
         std::string s = root_out + "/" + p.path;
@@ -1327,8 +1372,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     lap("write");
     // Directory times last: writing into a directory changes its mtime.
     for (auto it = reg.entries.rbegin(); it != reg.entries.rend(); ++it) {
-        if (it->kind != Kind::Dir) continue;
-        if (reg.flat && it->path.empty()) continue;
+        if (it->kind != Kind::Dir || wanted(*it) != 1) continue;
+        if (bare && it->path.empty()) continue;
         std::string s = it->path.empty() ? root_out : root_out + "/" + it->path;
         set_metadata(s, it->mode, it->mtime_ns, false);
     }

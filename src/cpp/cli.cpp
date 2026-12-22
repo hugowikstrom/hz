@@ -72,8 +72,8 @@ const LongFlag LONG_FLAGS[] = {
 void help_surface() {
     printf(
 "usage: hz [FLAG]... [FILE]...            gzip's way\n"
-"       hz cf ARCHIVE DIR                  tar's way: create\n"
-"       hz xf ARCHIVE [-C TARGET]                     extract\n"
+"       hz cf ARCHIVE DIR...               tar's way: create\n"
+"       hz xf ARCHIVE [-C TARGET] [MEMBER...]         extract\n"
 "       hz tf ARCHIVE                                 list (tvf: with details)\n"
 "       ARCHIVE may be - : hz cf - dir | ssh host 'hz xf - -C /srv'\n"
 
@@ -113,7 +113,7 @@ int apply(Flags &o, char shortc, const char *value) {
     case 'r': o.r = true; break;         case 'v': o.v++; break;
     case 'n': o.N = false; break;        case 'N': o.N = true; break;
     case 'h': help_surface(); exit(0);
-    case 'V': printf("hyperZip (hz) 2.3.1 (c++)\n"); exit(0);
+    case 'V': printf("hyperZip (hz) 2.3.2 (c++)\n"); exit(0);
     case 'L': printf("hz: original code; no terms beyond the source tree's.\n"); exit(0);
     case 'S': o.suffix = value && value[0] == '.' ? value : std::string(".") + (value ? value : ""); break;
     case 'M': o.opts.mode = value ? value : ""; break;
@@ -366,7 +366,7 @@ int unpack_operand(const Flags &o, const std::string &p_in) {
     std::string parent = p.find('/') == std::string::npos ? "." : p.substr(0, p.find_last_of('/'));
     std::string root = parent + "/" + reg.root;
     int status = 0;
-    if (!may_write(o, root, &status)) return status;
+    if (reg.root != "." && !may_write(o, root, &status)) return status;   // "." : members, beside the archive
     u64 c = file_size(p);
     PackOpts po = o.opts; po.quiet = (o.v < 2);
     unpack(p, parent, po);
@@ -466,6 +466,10 @@ int stream(const Flags &o) {
 // first - so a piped archive is spooled through scratch space on its way.
 // tar's z, j, J and a are accepted and mean nothing: the compression is
 // what hz is, and fingers type czf.
+//
+// Several operands after cf are members of one archive, stored under their
+// last path component and unpacked side by side; names after xf pick
+// members out, as tf prints them.
 
 // One line per entry, as tar prints them; with details when verbose.
 void tar_names(const Register &reg, bool details, FILE *to) {
@@ -474,8 +478,10 @@ void tar_names(const Register &reg, bool details, FILE *to) {
         fprintf(to, "%s\n", archived_name(reg).c_str());
         return;
     }
+    const bool bare = reg.root == ".";          // several members, no directory of the archive's own
     for (const Entry &e : reg.entries) {
-        std::string name = e.path.empty() ? reg.root : reg.root + "/" + e.path;
+        if (bare && e.path.empty()) continue;
+        std::string name = bare ? e.path : e.path.empty() ? reg.root : reg.root + "/" + e.path;
         if (e.kind == Kind::Dir) name += "/";
         if (details) {
             char mode[11] = "----------", when[32] = "";
@@ -573,8 +579,7 @@ int main_tar(int argc, char **argv) {
 
     try {
         if (op == 'c') {
-            if (operands.size() != 1)
-                return err("one directory or one file makes one archive: hz cf ARCHIVE DIR");
+            if (operands.empty()) return err("nothing to pack: hz cf ARCHIVE DIR...");
             if (piped && isatty(1))
                 return err("an archive is not written to a terminal. Name it with f, or pipe it on.");
             // -C is where the operand is looked for, as in tar; the archive
@@ -582,18 +587,34 @@ int main_tar(int argc, char **argv) {
             char here[4096];
             if (!piped && archive[0] != '/' && getcwd(here, sizeof here)) archive = std::string(here) + "/" + archive;
             if (!into.empty() && chdir(into.c_str()) != 0) return err(into + ": cannot go there");
-            std::string source = operands[0];
-            while (source.size() > 1 && source.back() == '/') source.pop_back();
-            if (!exists(source)) return err(source + ": does not exist");
             Scratch scratch;
             const std::string out = piped ? scratch.dir + "/out.hz" : archive;
-            if (is_dir(source)) pack(source, out, po); else pack_file(source, out, po);
+            std::string source = operands[0];
+            while (source.size() > 1 && source.back() == '/') source.pop_back();
+            if (operands.size() == 1) {
+                if (!exists(source)) return err(source + ": does not exist");
+                if (is_dir(source)) pack(source, out, po); else pack_file(source, out, po);
+            } else {
+                // Several members: a scratch root of links to them, followed
+                // by the scan, and named "." so that they unpack side by side.
+                const std::string root = scratch.dir + "/members";
+                if (mkdir(root.c_str(), 0700) != 0) return err("could not create scratch space");
+                for (std::string m : operands) {
+                    while (m.size() > 1 && m.back() == '/') m.pop_back();
+                    char real[4096];
+                    if (!realpath(m.c_str(), real)) return err(m + ": does not exist");
+                    const std::string name = m.substr(m.find_last_of('/') + 1);
+                    if (name.empty() || name == "." || name == "..") return err(m + ": name the directory itself");
+                    if (symlink(real, (root + "/" + name).c_str()) != 0)
+                        return err(name + ": named twice - members of one archive need different names");
+                }
+                po.follow_top = true; po.root_name = ".";
+                pack(root, out, po);
+            }
             if (verbose) tar_names(read_register(out), verbose > 1, piped ? stderr : stdout);
             if (piped) to_stdout(out);
             return 0;
         }
-        if (!operands.empty())
-            return err("members cannot be picked out of an archive: it is unpacked whole");
         Scratch scratch;
         if (piped) {                            // spool standard in
             archive = scratch.dir + "/in.hz";
@@ -608,8 +629,14 @@ int main_tar(int argc, char **argv) {
         if (op == 't') { tar_names(reg, verbose > 0, stdout); return 0; }
         const std::string target = into.empty() ? "." : into;
         if (!is_dir(target)) return err(target + ": is not a directory");
-        if (reg.flat) unpack_file(archive, target + "/" + archived_name(reg), po);
-        else unpack(archive, target, po);
+        if (reg.flat) {
+            for (const std::string &m : operands)
+                if (m != archived_name(reg)) return err(m + ": not in the archive");
+            unpack_file(archive, target + "/" + archived_name(reg), po);
+        } else {
+            po.members = operands;
+            unpack(archive, target, po);
+        }
         if (verbose) tar_names(reg, verbose > 1, stdout);
         return 0;
     } catch (const std::exception &e) {
