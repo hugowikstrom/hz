@@ -4,6 +4,7 @@
 #include "tree.hpp"
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <fnmatch.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -51,7 +52,14 @@ std::string classify(const std::string &path, const u8 *head, size_t n) {
     return "binar";
 }
 
-std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool follow_top) {
+std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool follow_top,
+                             const std::vector<std::string> &exclude, const std::string &prefix) {
+    auto left_out = [&](const std::string &name, const std::string &path) {
+        for (const std::string &pat : exclude)
+            if (!fnmatch(pat.c_str(), name.c_str(), 0) || !fnmatch(pat.c_str(), path.c_str(), 0)
+                || !fnmatch(pat.c_str(), (prefix + path).c_str(), 0)) return true;
+        return false;
+    };
     std::vector<Entry> entries;
     *skipped = 0;
 
@@ -86,6 +94,7 @@ std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool foll
         std::vector<std::string> subdirs;
         for (const std::string &nm : names) {
             std::string r = rel.empty() ? nm : rel + "/" + nm;
+            if (!exclude.empty() && left_out(nm, r)) continue;
             std::string f = root + "/" + r;
             struct stat s2;
             if ((follow_top && rel.empty() ? stat(f.c_str(), &s2) : lstat(f.c_str(), &s2)) != 0) continue;

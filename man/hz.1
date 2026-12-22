@@ -238,7 +238,11 @@ moves a tree. tar's
 are accepted and mean nothing. Several operands after \fBcf\fR become
 members of one archive and unpack side by side; names after \fBxf\fR
 pick members out, as \fBtf\fR prints them. A member is stored under its
-last path component. gzip's \fB\-c \-f\fR and \fB\-t \-f\fR must be
+last path component. \fB\-\-exclude=\fIPATTERN\fR leaves names out of
+an archive being created; \fB\-O\fR writes the picked files to standard
+out instead of to disk; \fB\-\-strip\-components=\fIN\fR takes N leading
+components off each name as it is unpacked, and refuses an archive in
+which two members would then land on one name. gzip's \fB\-c \-f\fR and \fB\-t \-f\fR must be
 written apart; bundled they are tar's.
 .SH HISTORY AND ALIASES
 The tool was born Swedish, named nvz until 2026-11-19, and published

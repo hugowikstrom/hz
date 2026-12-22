@@ -8,7 +8,7 @@ and compared with its source bit for bit.*
 
 | what | result |
 |:--|:--|
-| the suite, `tests/test-all.sh` | 128 of 128 checks |
+| the suite, `tests/test-all.sh` | 130 of 130 checks |
 | the three review flaws, `tests/flaws.sh` | remain fixed |
 | random trees, `tests/random-trees.py 30`, all four modes drawn | 30 of 30 bit-exact |
 | the default mode | `normal`: a slow pack, a fast unpack |
@@ -21,7 +21,7 @@ and compared with its source bit for bit.*
 
 ## 2. Correctness
 
-* `tests/test-all.sh`: 128 checks — symlinks, åäö and newlines in
+* `tests/test-all.sh`: 130 checks — symlinks, åäö and newlines in
   names, timestamps from 1985 and 2031, damaged archives, every codec's
   round trip, the sharded containers of all three context mixers, and
   each of the four modes over one tree. New in 2.3: a GGUF beside other
@@ -32,7 +32,7 @@ and compared with its source bit for bit.*
   an input on which two of a context mixer's models share a table
   bucket, which the vectorised counter update has to notice.
 * `tests/flaws.sh`: the three flaws of the first review, as regressions.
-* `tests/random-trees.py 30 --seed 20261227`: thirty random trees in modes
+* `tests/random-trees.py 30 --seed 20261228`: thirty random trees in modes
   drawn from all four, packed, unpacked and compared.
 * The codec streams of 2.2 against 2.1: all twelve Silesia files through
   DaVinci and through Argus, in the base build and the AVX2 build — 26 of
@@ -54,6 +54,9 @@ and compared with its source bit for bit.*
   own mode; `hz xf a.hz dir1/x` picks members out by the names `tf`
   prints, from a file and from a pipe, decoding only the blocks they lie
   in.
+* New in 2.3.2: three more of tar's flags — `--exclude` with `cf`, and
+  `-O` and `--strip-components` with `xf`; two members that would land
+  on one name with the components taken off are refused.
 * New in 2.3.2, the portable Python tool: it is in the suite for the
   first time. Its archives unpack with hz and `hz --portable` archives
   with it; and it has tar's `cf`, `xf` and `tf`.

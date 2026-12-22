@@ -74,6 +74,8 @@ void help_surface() {
 "usage: hz [FLAG]... [FILE]...            gzip's way\n"
 "       hz cf ARCHIVE DIR...               tar's way: create\n"
 "       hz xf ARCHIVE [-C TARGET] [MEMBER...]         extract\n"
+"          --exclude=PATTERN with cf; -O (to standard out) and\n"
+"          --strip-components=N with xf\n"
 "       hz tf ARCHIVE                                 list (tvf: with details)\n"
 "       ARCHIVE may be - : hz cf - dir | ssh host 'hz xf - -C /srv'\n"
 
@@ -573,7 +575,7 @@ int main_tar(int argc, char **argv) {
         else if (ch == 'v') verbose++;
         else if (ch == 'f') archive = next("f");
     }
-    bool only_operands = false;
+    bool only_operands = false, to_out = false;
     while (i < argc) {
         std::string a = argv[i++];
         if (only_operands || a.empty() || a[0] != '-' || a == "-") { operands.push_back(a); continue; }
@@ -590,9 +592,15 @@ int main_tar(int argc, char **argv) {
         else if (a.rfind("--mode=", 0) == 0) po.mode = a.substr(7);
         else if (a.size() == 2 && a[1] >= '1' && a[1] <= '9') po.mode = level_mode(a[1] - '0');
         else if (a == "--portable") po.portable = true;
+        else if (a == "--exclude") po.exclude.push_back(next(a));
+        else if (a.rfind("--exclude=", 0) == 0) po.exclude.push_back(a.substr(10));
+        else if (a == "--strip-components") po.strip = atoi(next(a).c_str());
+        else if (a.rfind("--strip-components=", 0) == 0) po.strip = atoi(a.c_str() + 19);
+        else if (a == "-O" || a == "--to-stdout") to_out = true;
         else if (a == "-h" || a == "--help") { help_surface(); return 0; }
         else return err("unknown flag -- '" + a + "'\nTry hz --help.");
     }
+    if (po.strip < 0) return err("--strip-components takes a count");
     const std::string mode = canonical_mode(po.mode);
     if (mode.empty()) return err("unknown mode " + po.mode);
     po.mode = mode;
@@ -651,6 +659,29 @@ int main_tar(int argc, char **argv) {
         }
         const Register reg = read_register(archive);
         if (op == 't') { tar_names(reg, verbose > 0, stdout, operands); return 0; }
+        if (to_out) {
+            // -O: the picked files' bytes on standard out, in the archive's
+            // order.  They are unpacked to scratch space first - what
+            // leaves has then been checked against the register.
+            const std::string out = scratch.dir + "/out";
+            if (mkdir(out.c_str(), 0700) != 0) return err("could not create scratch space");
+            PackOpts pick = po; pick.strip = 0;
+            if (reg.flat) {
+                for (const std::string &m : operands)
+                    if (m != archived_name(reg)) return err(m + ": not in the archive");
+                unpack_file(archive, out + "/" + archived_name(reg), pick);
+            } else {
+                pick.members = operands;
+                unpack(archive, out, pick);
+            }
+            for (const Entry &e : reg.entries) {
+                if (e.kind != Kind::File) continue;
+                const std::string at = out + "/" + (reg.flat || reg.root == "." ? e.path : reg.root + "/" + e.path);
+                struct stat st;
+                if (lstat(at.c_str(), &st) == 0 && S_ISREG(st.st_mode)) to_stdout(at);
+            }
+            return 0;
+        }
         const std::string target = into.empty() ? "." : into;
         if (!is_dir(target)) return err(target + ": is not a directory");
         if (reg.flat) {

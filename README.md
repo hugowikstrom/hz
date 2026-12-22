@@ -103,7 +103,10 @@ for names; `z`, `j`, `J` and `a` are accepted and mean nothing, since
 members in one archive and they unpack side by side; `hz xf a.hz dir1/x`
 picks members out by the names `tf` prints, decoding only the blocks
 they lie in. Members are stored under their last path component, so two
-of one name do not go in one archive. An archive is not a
+of one name do not go in one archive. Three more of tar's flags are
+taken: `--exclude=PATTERN` with `cf` (a shell pattern against a name's
+last component or its path), `-O` with `xf` (the picked files on
+standard out) and `--strip-components=N` with `xf`. An archive is not a
 stream (the register is written last and read first), so a piped one is
 spooled through scratch space on the way. gzip's `-c -f` and `-t -f`
 have to be written apart; together they are tar's.
@@ -1161,7 +1164,7 @@ against zstd and xz:
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 128 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 130 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed

@@ -456,7 +456,8 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     auto say = [&](const std::string &s) { if (!o.quiet) { printf("%s\n", s.c_str()); fflush(stdout); } };
 
     size_t skipped = 0;
-    std::vector<Entry> entries = scan_tree(root, &skipped, o.follow_top);
+    std::vector<Entry> entries = scan_tree(root, &skipped, o.follow_top, o.exclude,
+        o.root_name == "." ? "" : (o.root_name.empty() ? root.substr(root.find_last_of('/') + 1) : o.root_name) + "/");
     if (o.root_name == "." && !entries.empty()) {   // the scratch root has no mode or time worth keeping
         entries[0].mode = 0755; entries[0].mtime_ns = 0;
     }
@@ -1154,7 +1155,16 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // A root named "." is no directory of the archive's: its members go
     // straight into the target, and the target keeps its mode and time.
     const bool bare = reg.flat || reg.root == ".";
-    std::string root_out = bare ? target : target + "/" + reg.root;
+    // Where an entry goes; empty = nowhere: the root of a bare archive,
+    // and a name with no more components than --strip-components takes.
+    auto place = [&](const Entry &e) -> std::string {
+        std::string name = bare ? e.path : e.path.empty() ? reg.root : reg.root + "/" + e.path;
+        for (int k = 0; k < o.strip && !name.empty(); k++) {
+            const size_t cut = name.find('/');
+            name = cut == std::string::npos ? "" : name.substr(cut + 1);
+        }
+        return name.empty() ? "" : target + "/" + name;
+    };
     say(strf("  %zu entries, %zu blocks", reg.entries.size(), reg.blocks.size()));
 
     // Members picked by name.  want: 1 = unpack it, 2 = a directory on the
@@ -1195,6 +1205,25 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         }
     }
     auto wanted = [&](const Entry &e) { return want[(size_t)(&e - reg.entries.data())]; };
+    // Names with components taken off can meet: a/x and b/x are both x,
+    // and a file can land below what was somebody else's link.  The
+    // checks above were made on the whole names, so they are made again.
+    if (o.strip > 0) {
+        std::map<std::string, Kind> placed;
+        std::set<std::string> links;
+        for (const Entry &e : reg.entries) {
+            const std::string s = wanted(e) ? place(e) : "";
+            if (s.empty()) continue;
+            auto was = placed.find(s);
+            if (was != placed.end() && !(was->second == Kind::Dir && e.kind == Kind::Dir))
+                throw Error(s + ": two members land on this name with the components taken off");
+            placed[s] = e.kind;
+            if (e.kind == Kind::Link) links.insert(s);
+        }
+        if (!links.empty()) for (const auto &pl : placed)
+            for (size_t cut = pl.first.find('/', target.size() + 1); cut != std::string::npos; cut = pl.first.find('/', cut + 1))
+                if (links.count(pl.first.substr(0, cut))) throw Error(pl.first + ": the archive writes through its own link");
+    }
 
     // Each block is decompressed once and kept in memory while the files
     // are written out.
@@ -1266,7 +1295,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     for (const Entry &p : reg.entries) {
         if (p.kind != Kind::Dir || !wanted(p)) continue;
         if (bare && p.path.empty()) continue;       // the root dir belongs to the archive, not the target
-        std::string s = p.path.empty() ? root_out : root_out + "/" + p.path;
+        std::string s = place(p);
+        if (s.empty()) continue;
         if (mkdir(s.c_str(), 0700) != 0 && errno != EEXIST)
             throw Error(s + ": cannot create");
     }
@@ -1277,10 +1307,10 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // so the only shared state is the blocks, which are only read.
     std::vector<const Entry*> file_entries;
     for (const Entry &q : reg.entries)
-        if (q.kind != Kind::Dir && wanted(q) == 1) file_entries.push_back(&q);
+        if (q.kind != Kind::Dir && wanted(q) == 1 && !place(q).empty()) file_entries.push_back(&q);
     parallel_for(file_entries.size(), jobs, [&](size_t fi) {
         const Entry &p = *file_entries[fi];
-        std::string s = root_out + "/" + p.path;
+        std::string s = place(p);
         if (p.kind == Kind::Link) {
             unlink(s.c_str());
             if (symlink(p.target.c_str(), s.c_str()) != 0) throw Error(s + ": cannot create the link");
@@ -1387,7 +1417,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     for (auto it = reg.entries.rbegin(); it != reg.entries.rend(); ++it) {
         if (it->kind != Kind::Dir || wanted(*it) != 1) continue;
         if (bare && it->path.empty()) continue;
-        std::string s = it->path.empty() ? root_out : root_out + "/" + it->path;
+        std::string s = place(*it);
+        if (s.empty()) continue;
         set_metadata(s, it->mode, it->mtime_ns, false);
     }
     double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

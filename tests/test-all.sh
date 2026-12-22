@@ -1092,6 +1092,22 @@ if [ "$guarded" = 2 ] && [ "$(cat "$pw/mm/g/pub.txt")" = old ] \
    && ( cd "$pw/mm/g" && "$hz" -df mm.hz ) && [ "$(cat "$pw/mm/g/pub.txt")" = new ]
 then pass "members: -d does not write over a member that is there, -f does"
 else fail "members: -d wrote over an existing member without -f"; fi
+# The three flags of tar's that are typed most after cf, xf and tf.
+tf3="$pw/flags"; mkdir -p "$tf3/p/src/sub" "$tf3/p/build" "$tf3/o1" "$tf3/o2" "$tf3/o3" "$tf3/c/a" "$tf3/c/b"
+echo main > "$tf3/p/src/main.c"; echo junk > "$tf3/p/src/main.o"; echo deep > "$tf3/p/src/sub/x.c"
+echo obj > "$tf3/p/build/out.bin"; echo top > "$tf3/p/README"; echo 1 > "$tf3/c/a/x"; echo 2 > "$tf3/c/b/x"
+if ( cd "$tf3" && "$hz" cf e.hz p --exclude='*.o' --exclude=p/build && "$hz" cf a.hz p && cd c && "$hz" cf ../c.hz a b ) \
+   && [ "$("$hz" tf "$tf3/e.hz" | tr '\n' ' ')" = "p/ p/README p/src/ p/src/main.c p/src/sub/ p/src/sub/x.c " ] \
+   && [ "$("$hz" xf "$tf3/a.hz" -O p/src/main.c p/README | tr '\n' ' ')" = "top main " ] \
+   && [ "$( ( cd "$tf3" && "$hz" cf - p ) | "$hz" xf - --to-stdout p/src/sub)" = deep ]
+then pass "tar surface: --exclude leaves names out, -O sends picked files to standard out"
+else fail "tar surface: --exclude or -O did not do what tar's do"; fi
+if "$hz" xf "$tf3/a.hz" -C "$tf3/o1" --strip-components=1 && diff -r "$tf3/p" "$tf3/o1" > /dev/null \
+   && "$hz" xf "$tf3/a.hz" -C "$tf3/o2" --strip-components 2 p/src \
+   && [ "$(cd "$tf3/o2" && find . -type f | sort | tr '\n' ' ')" = "./main.c ./main.o ./sub/x.c " ] \
+   && ! "$hz" xf "$tf3/c.hz" -C "$tf3/o3" --strip-components=1 2>/dev/null && [ -z "$(ls "$tf3/o3")" ]
+then pass "tar surface: --strip-components takes leading names off, and refuses two members on one name"
+else fail "tar surface: --strip-components put something in the wrong place"; fi
 mkdir -p "$pw/it's"
 if ( cd "$pw/mm" && TMPDIR="$pw/it's" "$hz" cf - priv | TMPDIR="$pw/it's" "$hz" tf - > /dev/null ) && [ -z "$(ls "$pw/it's")" ]
 then pass "scratch space with an apostrophe in its name is used and cleared"

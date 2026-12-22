@@ -37,6 +37,12 @@ struct PackOpts {
     // unpack: only these members, named as `hz tf` prints them; a directory
     // brings what is under it. Empty = everything.
     std::vector<std::string> members;
+    // pack: names left out, as tar's --exclude takes them - a shell pattern
+    // against the last component, the path, or the path as tf prints it.
+    std::vector<std::string> exclude;
+    // unpack: this many leading components are taken off each name, and
+    // what has no more than that is not unpacked (tar's --strip-components).
+    int strip = 0;
 };
 
 u64 pack(const std::string &root, const std::string &archive, const PackOpts &o);
