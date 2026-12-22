@@ -40,7 +40,8 @@ static int dv_squash(int d) {
  * STRETCH inverts squash().  Precomputed once: the inverse would otherwise
  * need a search per lookup, and it runs for every model on every bit.
  */
-static short DV_STRETCH[4096];
+static short DV_STRETCH[4096 + 2];     /* two spare: a gather reads 32 bits */
+static int DV_STRETCH_FAST[256];       /* the same for the 8-bit fast estimate */
 static void dv_build_stretch(void) {
     int pi = 0;
     for (int x = -2047; x <= 2047; x++) {
@@ -49,6 +50,7 @@ static void dv_build_stretch(void) {
         pi = v + 1;
     }
     for (int p = pi; p < 4096; p++) DV_STRETCH[p] = 2047;
+    for (int v = 0; v < 256; v++) DV_STRETCH_FAST[v] = DV_STRETCH[v * 16 + 8];
 }
 
 /* --------------------------------------------------------- byte buffers -- */

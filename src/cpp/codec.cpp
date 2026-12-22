@@ -145,6 +145,7 @@ class MemoryGate {
     std::condition_variable cv;
 public:
     explicit MemoryGate(u64 b) : budget(b) {}
+    void resize(u64 b) { { std::lock_guard<std::mutex> l(m); budget = b; } cv.notify_all(); }
     void take(u64 n) {
         std::unique_lock<std::mutex> l(m);
         cv.wait(l, [&] { return used == 0 || used + n <= budget; });
@@ -154,6 +155,12 @@ public:
         { std::lock_guard<std::mutex> l(m); used -= n; }
         cv.notify_all();
     }
+};
+
+struct Hold {                             // a gate opens even on an exception
+    MemoryGate &g; u64 n;
+    Hold(MemoryGate &gate, u64 need) : g(gate), n(need) { g.take(n); }
+    ~Hold() { g.release(n); }
 };
 
 u64 free_memory() {
@@ -214,11 +221,7 @@ Byte xz_compress(const u8 *d, size_t n, int threads, u32 pb, int concurrent = 1)
         need = lzma_raw_encoder_memusage(filter);
     }
     if (need == UINT64_MAX) need = (u64)opt.dict_size * 11;   // liblzma does not know: estimate
-    xz_gate.take(need);
-    struct Release {                      // the gate must open even on an exception
-        MemoryGate &g; u64 n;
-        ~Release() { g.release(n); }
-    } release{xz_gate, need};
+    Hold memory(xz_gate, need);
 
     r = (!covers && threads > 1) ? lzma_stream_encoder_mt(&s, &mt)
                                  : lzma_stream_encoder(&s, filter, LZMA_CHECK_CRC64);
@@ -281,6 +284,10 @@ Byte xz_decompress(const u8 *d, size_t n, u64 raw_len) {
 // counters), plus about twice the input for buffers. A fixed gate of four
 // underused a 28 GB machine and would overuse a 4 GB one; a budget fits
 // both, and a lone request always passes so the gate cannot deadlock.
+// The other thing to queue for is a core: job_gate counts codecs, not bytes,
+// and admits -j of them (set_job_limit).  Memory is taken first, so whoever
+// holds a place has everything it needs to finish and give it back.
+MemoryGate job_gate(std::max(1u, std::thread::hardware_concurrency()));
 MemoryGate nvcm_gate(std::max<u64>(free_memory() / 2, (u64)1200 << 20));
 
 // Both context-mixing codecs draw on the same budget, because they draw on
@@ -353,8 +360,7 @@ constexpr int DV_LEVEL_MAX   = 6;   // one stream over a whole block
 constexpr int DV_SHARD_LEVEL = 5;   // one stream over a 32 MiB shard
 Byte cm_run(const char *tool, const char *cmd, const u8 *d, size_t n, u64 need,
             int level = 0) {
-    nvcm_gate.take(need);
-    struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
+    Hold memory(nvcm_gate, need), place(job_gate, 1);   // in this order: see job_gate
     int exit_code = 0;
     std::vector<std::string> arg{tool, cmd};
     if (level > 0) arg.push_back(std::to_string(level));
@@ -439,17 +445,6 @@ bool rung_enabled(const CmRung &r) {
     return !(v && *v && *v != '0');
 }
 
-// Compress a probe sample with one rung.  A codec failure loses that
-// candidate and nothing else: it returns 0 and the ladder carries on
-// without it, which is why a broken worker cannot fail a pack.
-size_t rung_probe(const CmRung &r, const u8 *d, size_t n) {
-    try {
-        return cm_run(r.tool, "pack", d, n, r.need(DV_LEVEL_MAX, n)).size();
-    } catch (...) {
-        return 0;
-    }
-}
-
 // --- nvcm-p: nvcm in parallel shards ------------------------------------------
 // nvcm is single-threaded per stream, which is the whole cost of mode
 // `small` on text: 23 cores idle while one grinds at ~1 MB/s, in both
@@ -519,13 +514,42 @@ void shard_parallel(size_t count, int threads, const std::function<void(size_t)>
     if (!first_err.empty()) throw Error(first_err);
 }
 
+// Compress a probe sample with one rung, in `parts` pieces at once.  A codec
+// failure loses that candidate and nothing else: it returns 0 and the ladder
+// carries on without it, which is why a broken worker cannot fail a pack.
+//
+// The sample is eight places in the block anyway, so cutting it in four
+// costs the model little it could have known, and every rung is cut alike.
+// MEASURED, 4 MiB whole / in four (bytes, seconds on a busy machine):
+//
+//                        DaVinci              Argus               time
+//     corpus/kod     645 219 / 665 076   621 169 / 641 951   46.1 -> 9.3
+//     silesia text   633 191 / 660 148   614 710 / 644 152   40.8 -> 9.5
+//     silesia binary 1 223 215 / 1 229 040     the same       30.8 -> 11.5
+//
+// Every choice came out as before.  The pieces cost the mixers a few percent
+// against zstd and xz, so a doubtful block goes to the cheaper codec.
+size_t rung_probe(const CmRung &r, const u8 *d, size_t n, size_t parts) {
+    try {
+        std::atomic<size_t> sum{0};
+        const size_t part = (n + parts - 1) / parts;
+        shard_parallel(parts, (int)parts, [&](size_t i) {
+            const size_t off = i * part, len = std::min(part, n - off);
+            sum += cm_run(r.tool, "pack", d + off, len, r.need(DV_LEVEL_MAX, len)).size();
+        });
+        return sum;
+    } catch (...) {
+        return 0;
+    }
+}
+
 void put_le(Byte &out, u64 v, int bytes) { for (int i = 0; i < bytes; i++) out.push_back((u8)(v >> (8 * i))); }
 u64 get_le(const u8 *p, int bytes) { u64 v = 0; for (int i = 0; i < bytes; i++) v |= (u64)p[i] << (8 * i); return v; }
 
-Byte shard_compress(const u8 *d, size_t n, int threads, const CmRung &r) {
+Byte shard_compress(const u8 *d, size_t n, int threads, const CmRung &r, size_t want) {
     // HZ_SHARD_V1 writes the first version, for the test that it is still read.
     const bool v1 = getenv("HZ_SHARD_V1") != nullptr;
-    const size_t shard = v1 ? SHARD_V1 : shard_bytes(), K = (n + shard - 1) / shard;
+    const size_t shard = v1 ? SHARD_V1 : want ? want : shard_for(n), K = (n + shard - 1) / shard;
     const int level = strcmp(r.tool, "hzcm") ? DV_SHARD_LEVEL : 0;
     std::vector<Byte> shards(K);
     shard_parallel(K, threads, [&](size_t i) {
@@ -591,12 +615,13 @@ const CmRung *cm_named(const std::string &codec, bool *shards) {
     return nullptr;
 }
 
-Byte cm_code(const std::string &codec, const char *cmd, const u8 *d, size_t n, int threads, bool *mine) {
+Byte cm_code(const std::string &codec, const char *cmd, const u8 *d, size_t n, int threads, bool *mine,
+             size_t shard = 0) {
     bool shards;
     const CmRung *r = cm_named(codec, &shards);
     if (!(*mine = r != nullptr)) return {};
     if (!shards) return cm_run(r->tool, cmd, d, n, r->need(DV_LEVEL_MAX, n));
-    return *cmd == 'p' ? shard_compress(d, n, threads, *r) : shard_decompress(d, n, threads, *r);
+    return *cmd == 'p' ? shard_compress(d, n, threads, *r, shard) : shard_decompress(d, n, threads, *r);
 }
 
 }  // namespace
@@ -1168,8 +1193,7 @@ Byte tsr_chunk_gated(const u8 *d, size_t n, size_t CH, size_t i, int stride, con
     const u64 need = TSR_PACK_NEED * (CH / TSR_CHUNK);
     const size_t off = i * CH;
     blake2b128(d + off, std::min(CH, n - off), sum);
-    nvcm_gate.take(need);
-    struct Release { MemoryGate &g; u64 n; ~Release() { g.release(n); } } rel{nvcm_gate, need};
+    Hold memory(nvcm_gate, need);
     return tsr_chunk_pack(d + off, std::min(CH, n - off), stride, &ranks);
 }
 
@@ -1392,14 +1416,21 @@ void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool che
     } catch (...) { if (out.joinable()) out.join(); throw; }
 }
 
+void set_job_limit(int jobs) { job_gate.resize((u64)std::max(1, jobs)); }
+
+bool is_mixer(const std::string &codec) { bool shards; return cm_named(codec, &shards) != nullptr; }
+
 Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
-              int concurrent) {
+              int concurrent, size_t shard) {
     if (codec == "ra")   return Byte(d, d + n);
+    bool cm;
+    Byte mixed = cm_code(codec, "pack", d, n, threads, &cm, shard);
+    if (cm) return mixed;
+    if (codec == "tsr")  return tsr_compress(d, n, threads, 0);
+    if (codec == "wts")  return wts_compress(d, n, wts_pack_threads(threads));
+    Hold place(job_gate, 1);
     if (codec == "xz9e")    return xz_compress(d, n, threads, 2, concurrent);
     if (codec == "xz9e-j0") return xz_compress(d, n, threads, 0, concurrent);
-    bool cm;
-    Byte mixed = cm_code(codec, "pack", d, n, threads, &cm);
-    if (cm) return mixed;
     if (codec == "nvlz") {
         // The GPU codec lives in hzgpu — a separate program, because the
         // Vulkan dependency must not get into nvz. A measurement
@@ -1409,8 +1440,13 @@ Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
         if (exit_code != 0) throw Error("hzgpu pack: exit status " + std::to_string(exit_code));
         return out;
     }
-    if (codec == "tsr")  return tsr_compress(d, n, threads, 0);
-    if (codec == "wts")  return wts_compress(d, n, wts_pack_threads(threads));
+    if (codec == "zstd22") {
+        // It may run beside xz (opak-eskalera in archive.cpp), so it queues
+        // for memory with it, and takes its place first as xz does: two
+        // orders would deadlock.  MEASURED at 8.7 GiB on a 1.3 GB block.
+        Hold memory(xz_gate, (2ull << 30) + 5 * (u64)n);
+        return zstd_compress(codec, d, n, threads);
+    }
     if (codec.rfind("zstd", 0) == 0) return zstd_compress(codec, d, n, threads);
     throw Error("unknown codec: " + codec);
 }
@@ -1477,7 +1513,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     }
     size_t pn = probe.size();
     // Every rung of the ladder is asked now, each on a thread of its own,
-    // while zstd and xz are asked here.  They were asked one after another
+    // while zstd has another and xz is asked here.  They were asked one after another
     // - a minute a class on this machine, with twenty cores idle - and
     // Argus only once DaVinci had won; asked at once the probe takes as
     // long as its slowest question.  The answers and what is done with
@@ -1487,8 +1523,8 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         for (size_t i = 0; i < CM_RUNGS; i++)
             if (rung_enabled(CM_LADDER[i]))
                 rung_asked[i] = std::async(std::launch::async, rung_probe, std::cref(CM_LADDER[i]),
-                                           probe.data(), pn);
-    size_t zb = zstd_compress("zstd19", probe.data(), pn, 1).size();
+                                           probe.data(), pn, n > PROBE_BYTES ? 4 : 1);
+    auto zstd_asked = std::async(std::launch::async, [&] { return zstd_compress("zstd19", probe.data(), pn, 1).size(); });
 
     // xz on the sample is the probe's most expensive item. Two measured
     // cuts:
@@ -1515,6 +1551,7 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
         j0 = b0 < a;
         xb = xz_compress(probe.data(), pn, 1, j0 ? 0 : 2).size();
     }
+    const size_t zb = zstd_asked.get();
     // Reference the expensive codecs must beat. With xz skipped (opaque
     // blocks) zstd stands in; spelled out because `std::min(zb, xb)` with
     // xb == 0 silently made the threshold unbeatable.

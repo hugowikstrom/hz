@@ -15,17 +15,28 @@ namespace hz {
 // process; Python started the zstd and xz programs, which cost a process
 // per block and forced data through pipes.
 //
+// `threads` = how many threads this block may start.  For the sharded
+// context mixers it is an upper bound only: what runs is bounded by
+// set_job_limit(), so every block may be given all of them.
+// `shard` = the size the context mixers cut a block into; 0 for the default.
+//
 // `concurrent` = how many blocks are expected to be compressing at once. It
 // governs how large a dictionary xz may take: a dictionary that does not fit
 // in memory divided by the number of encoders serializes the packing instead
 // of shrinking the archive.
 Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
-              int concurrent = 1);
-// `threads` bounds the nvcm-p shard pool; 0 means "ask the hardware".
-// Callers that already run inside a parallel_for pass 1, so the block
-// loop provides the parallelism instead of multiplying it.
+              int concurrent = 1, size_t shard = 0);
 Byte decompress(const std::string &codec, const u8 *d, size_t n, u64 raw_len,
                 int threads = 0);
+
+// The most codecs that run at once, over all blocks together: -j.  The
+// threads used to be split evenly, jobs / blocks each, so a large block
+// beside a small one worked with half the machine long after the small one
+// was finished.  Now every shard of every block queues for one of `jobs`
+// places.  Nothing written depends on it.
+void set_job_limit(int jobs);
+// Is this one of the context mixers, whose blocks are cut into shards?
+bool is_mixer(const std::string &codec);
 
 // Which xz variant suits the data? See the comment at `pb` in codec.cpp.
 std::string xz_variant(const u8 *d, size_t n);
@@ -92,12 +103,23 @@ constexpr size_t PROBE_BYTES = 4u << 20;
 // megabytes was MEASURED too and is not done: it took 1.3 % back on
 // wikitext at the same latency, lost 1 % on the x86 binary, and needs
 // three times the workers the memory gate admits.
-constexpr size_t SHARD_V1    = 32u << 20;   // what a version-1 container means
-constexpr size_t SHARD_BYTES = 8u << 20;    // what is written now
-inline size_t shard_bytes() {                // SHARD_BYTES, or HZ_SHARD_MIB for measuring
+//
+// That price buys nothing once there are more shards than cores.  So the
+// shard follows the amount of data the archive gives to the context mixers:
+// 8 MiB up to half a gigabyte, then a 64th of the total, up to the 32 MiB
+// where a larger shard has little left to win.  Sixty-four and not the
+// number of cores, because the last round of shards leaves cores idle and
+// only many rounds make that small.  The total is a fact
+// about the input - never about the machine or -j, which must not change
+// the archive.
+constexpr size_t SHARD_V1  = 32u << 20;     // what a version-1 container means
+constexpr size_t SHARD_MIN = 8u << 20, SHARD_MAX = 32u << 20, SHARD_COUNT = 64;
+inline size_t shard_for(u64 mixed) {        // HZ_SHARD_MIB overrides, for measuring
     const char *v = getenv("HZ_SHARD_MIB");
     const long m = v ? atol(v) : 0;
-    return m >= 1 && m <= 256 ? (size_t)m << 20 : SHARD_BYTES;
+    if (m >= 1 && m <= 256) return (size_t)m << 20;
+    const u64 even = ((mixed / SHARD_COUNT + (1u << 20) - 1) >> 20) << 20;    // whole MiB
+    return even < SHARD_MIN ? SHARD_MIN : even > SHARD_MAX ? SHARD_MAX : (size_t)even;
 }
 
 }  // namespace hz

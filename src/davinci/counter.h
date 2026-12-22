@@ -17,6 +17,9 @@
 #define DV_COUNTER_H
 
 #include "dv.h"
+#if defined(__AVX2__) && !defined(DV_NO_SIMD)
+#  include <immintrin.h>
+#endif
 
 /*
  * Four bytes, and they must stay four: fifteen of these plus a check word is
@@ -69,6 +72,68 @@ static inline void dv_ctr_update(DvCounter *r, int bit) {
     r->pf = (U8)((int)r->pf + (((tf - (int)r->pf) + (1 << (DV_FAST_SHIFT - 1))) >> DV_FAST_SHIFT));
 }
 
+/*
+ * The same two steps for all the counters of one bit, eight at a time.  The
+ * counters lie in different cache lines, so they are picked up and put back
+ * one by one, but the arithmetic between is integer and lane-independent:
+ * the vector form gives the scalar form's bits.  Slots must be distinct, and
+ * `vote` and `dis` must have room for a whole last group.
+ */
+#if defined(__AVX2__) && !defined(DV_NO_SIMD)
+static inline __m256i dv_bank_load(DvCounter *const *slot, int n) {
+    int v[8] = { 0 };
+    for (int j = 0; j < 8 && j < n; j++) memcpy(&v[j], slot[j], 4);
+    return _mm256_set_epi32(v[7], v[6], v[5], v[4], v[3], v[2], v[1], v[0]);
+}
+#endif
+static inline void dv_bank_votes(DvCounter *const *slot, int n, short *vote, short *dis) {
+#if defined(__AVX2__) && !defined(DV_NO_SIMD)
+    const __m256i top = _mm256_set1_epi32(2047), bot = _mm256_set1_epi32(-2047);
+    /* Last group first: its unused lanes are then written over, not left. */
+    for (int i = (n - 1) & ~7; i >= 0; i -= 8) {
+        __m256i x = dv_bank_load(slot + i, n - i);
+        __m256i p = _mm256_and_si256(_mm256_srli_epi32(x, 4), _mm256_set1_epi32(4095));
+        __m256i s = _mm256_i32gather_epi32((const int *)(const void *)DV_STRETCH, p, 2);
+        s = _mm256_srai_epi32(_mm256_slli_epi32(s, 16), 16);
+        __m256i q = _mm256_i32gather_epi32(DV_STRETCH_FAST, _mm256_srli_epi32(x, 24), 4);
+        q = _mm256_srai_epi32(_mm256_sub_epi32(q, s), 1);
+        q = _mm256_max_epi32(bot, _mm256_min_epi32(top, q));
+        s = _mm256_permute4x64_epi64(_mm256_packs_epi32(s, q), 0xD8);
+        _mm_storeu_si128((__m128i *)(vote + i), _mm256_castsi256_si128(s));
+        _mm_storeu_si128((__m128i *)(dis + i), _mm256_extracti128_si256(s, 1));
+    }
+#else
+    for (int i = 0; i < n; i++) {
+        vote[i] = DV_STRETCH[dv_ctr_p(slot[i])];
+        dis[i] = dv_ctr_disagree(slot[i]);
+    }
+#endif
+}
+
+static inline void dv_bank_update(DvCounter *const *slot, int n, int bit) {
+#if defined(__AVX2__) && !defined(DV_NO_SIMD)
+    const __m256i target = _mm256_set1_epi32(bit ? 65535 : 0), lo16 = _mm256_set1_epi32(65535);
+    const __m256i fast = _mm256_set1_epi32((bit ? 255 : 0) + (1 << (DV_FAST_SHIFT - 1)));
+    const __m256i lo8 = _mm256_set1_epi32(255), nmax = _mm256_set1_epi32(DV_RMAX);
+    for (int i = 0; i < n; i += 8) {
+        __m256i x = dv_bank_load(slot + i, n - i);
+        __m256i p = _mm256_and_si256(x, lo16), f = _mm256_srli_epi32(x, 24);
+        __m256i c = _mm256_and_si256(_mm256_srli_epi32(x, 16), lo8);
+        __m256i r = _mm256_i32gather_epi32(DV_RATE, c, 4);
+        p = _mm256_add_epi32(p, _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_sub_epi32(target, p), r), 16));
+        f = _mm256_add_epi32(f, _mm256_srai_epi32(_mm256_sub_epi32(fast, f), DV_FAST_SHIFT));
+        c = _mm256_min_epi32(nmax, _mm256_add_epi32(c, _mm256_set1_epi32(1)));
+        x = _mm256_or_si256(_mm256_and_si256(p, lo16),
+                            _mm256_or_si256(_mm256_slli_epi32(c, 16), _mm256_slli_epi32(f, 24)));
+        U32 v[8] __attribute__((aligned(32)));
+        _mm256_store_si256((__m256i *)v, x);
+        for (int j = 0; j < 8 && j < n - i; j++) memcpy(slot[i + j], &v[j], 4);
+    }
+#else
+    for (int i = 0; i < n; i++) dv_ctr_update(slot[i], bit);
+#endif
+}
+
 #define DV_CTR_INIT { 32768, 0, 128 }
 
 /*
@@ -98,9 +163,4 @@ static inline int dv_apm_p(DvApm *a, int pr, U32 cx, int *lo) {
     *lo = i;
     return (dv_ctr_p(&a->t[i]) * (128 - w) + dv_ctr_p(&a->t[i + 1]) * w) >> 7;
 }
-static inline void dv_apm_update(DvApm *a, int lo, int bit) {
-    dv_ctr_update(&a->t[lo], bit);
-    dv_ctr_update(&a->t[lo + 1], bit);
-}
-
 #endif /* DV_COUNTER_H */

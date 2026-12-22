@@ -286,6 +286,8 @@ typedef struct {
     U32 wordh;
     U32 ctx[AG_NDIR];            /* this byte's context hash per model */
     AgBucket *bk[AG_NDIR];
+    U8  seen[4096], serial;      /* spots two models in one bucket, below */
+    int shared_slot;
 
     U8  *buf; U32 bufmask; U32 pos;
     U64 c8;                      /* the eight most recent bytes */
@@ -328,7 +330,7 @@ typedef struct {
     U32 nwx[AG_NMIX];
     U32 nweight;
     AgApm apm1, apm2, apm3;
-    short (*w2)[AG_NFINAL];      /* the second mixing layer */
+    short (*w2)[AG_GROUP];      /* the second mixing layer */
 
     U32 c0, c0n;
     int bitpos;
@@ -535,7 +537,7 @@ static AgModel *ag_model_new(U64 blocklen, int level, int fmt) {
      */
     if (!ag_apm_alloc(&m->apm1, 1024) || !ag_apm_alloc(&m->apm2, 4096)
         || !ag_apm_alloc(&m->apm3, 32 * 3 * 8)) { ag_model_free(m); return NULL; }
-    m->w2 = (short (*)[AG_NFINAL])calloc(256 * 8 * 8, sizeof(*m->w2));
+    m->w2 = (short (*)[AG_GROUP])calloc(256 * 8 * 8, sizeof(*m->w2));
     if (!m->w2) { ag_model_free(m); return NULL; }
     int nfin = AG_NFINAL0;
     for (int j = 0; j < AG_NMIX - AG_NMIX0; j++) nfin += (int)((m->mixon >> j) & 1);
@@ -583,6 +585,38 @@ static AgModel *ag_model_new(U64 blocklen, int level, int fmt) {
  * instrumentation, not a feature: it is how the leave-one-out table in the
  * README was measured, and it defaults to changing nothing.
  */
+static inline int ag_wordch(U8 c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/*
+ * One bit before a nibble ends, seven bits of eight are known and the last is
+ * predicted (or known, when encoding), so the next nibble's buckets can be on
+ * their way while that bit is coded.  A wrong guess costs a prefetch and
+ * nothing else: nothing here is written, so no output depends on it.
+ */
+static void ag_prefetch_nibble(const AgModel *m, U32 nib) {
+    const U32 salt = nib * 0x85EBCA6Bu;
+    for (int k = 0; k < m->nlive; k++)
+        if (!AG_IS_EXACT(m->live[k])) ag_table_prefetch(&m->shared, m->ctx[m->live[k]] + salt);
+}
+/* The same across the byte boundary, for the contexts that miss: the high
+ * orders, the words and the match indices.  Must mirror ag_byte(). */
+static void ag_prefetch_byte(const AgModel *m, U8 c) {
+#define AG_HASH(k) ((m->h[(k) - 1] + c + 1) * AG_PRIME[k])
+    for (int i = AG_M_O2; i <= AG_M_O16; i++)
+        ag_table_prefetch(&m->shared, AG_HASH(AG_ORDER_OF[i]));
+    U32 word = ag_wordch(c) ? m->wordh * 0x6F4F2F1Du + c + 1 : 0;
+    U32 prev = !word && m->wordh ? m->wordh : m->word_prev;
+    ag_table_prefetch(&m->shared, word * 0x2545F491u + 0x9E3779B1u);
+    ag_table_prefetch(&m->shared, (word ^ (prev * 0x1B873593u)) * 0xCC9E2D51u + 0xBBu);
+    ag_table_prefetch(&m->shared, ((U32)((m->c8 << 8) | c) & 0xF0F0F0F0u) * 0x27220A95u + 0x33u);
+    U32 a = AG_HASH(AG_MORD), b = AG_HASH(AG_MORD2);
+    __builtin_prefetch(&m->mindex[(a ^ (a >> 15)) & m->mmask], 1, 3);
+    __builtin_prefetch(&m->mindex2[(b ^ (b >> 13)) & m->mmask], 1, 3);
+    __builtin_prefetch(&m->ind2[((m->c8 & 0xff) << 8) | c], 1, 3);
+#undef AG_HASH
+}
 static void ag_set_buckets(AgModel *m) {
     U32 nib = m->c0;                         /* 1 at byte start, 16..31 later */
     U32 nibsel = nib == 1 ? 0 : nib - 15;    /* 0..16 */
@@ -597,7 +631,19 @@ static void ag_set_buckets(AgModel *m) {
             m->bk[i] = ag_table_find(&m->shared, m->ctx[i] + salt);
         }
     }
-    for (int k = 0; k < m->nlive; k++) __builtin_prefetch(m->bk[m->live[k]], 1, 3);
+    /*
+     * Two models can land in ONE bucket: equal check words from different
+     * contexts.  Its counter must then be trained twice in a row, which a
+     * vector cannot do, so such a nibble takes the scalar path.  A stamp per
+     * bucket number finds every such pair; a false alarm only costs time.
+     */
+    m->serial++; m->shared_slot = 0;
+    for (int k = 0; k < m->nlive; k++) {
+        if (AG_IS_EXACT(m->live[k])) continue;
+        U8 *s = &m->seen[(size_t)(m->bk[m->live[k]] - m->shared.b) & 4095];
+        m->shared_slot |= *s == m->serial;
+        *s = m->serial;
+    }
 }
 
 /* ---------------------------------------------------------------- one bit -- */
@@ -623,12 +669,12 @@ static void ag_set_buckets(AgModel *m) {
 #endif
 
 AG_INLINE int ag_bit_core(AgModel *m, AgCoder *k, int encode, int bit_in, const int S) {
-    AgCounter *slot[AG_NDIR + AG_NPRED];
-    short st[AG_LANES] = { 0 };
+    AgCounter *slot[AG_NDIR + AG_NPRED], *bank[AG_NDIR + 2 * AG_NAPM];
+    short st[AG_LANES];
     int si = (int)(m->c0n & 15) - 1;         /* 0..14 within the bucket */
     const int nlive = !S ? AG_NDIR0 : AG_FIXED ? AG_NLIVE_S : m->nlive;
     const int nv = nlive + AG_NPRED;
-    const int lanes = !S ? 2 * AG_GROUP : AG_FIXED ? AG_LANES_S : m->lanes;
+    const int lanes = !S ? 3 * AG_GROUP : AG_FIXED ? AG_LANES_S : m->lanes;
     const int nmix = S ? AG_NMIX : AG_NMIX0;
     const U32 mixon = !S ? 0u : AG_FIXED ? (U32)AGT(XMIX) : m->mixon;
     const U32 apmon = !S ? 0u : AG_FIXED ? (U32)AGT(XAPM) : m->apmon;
@@ -636,11 +682,9 @@ AG_INLINE int ag_bit_core(AgModel *m, AgCoder *k, int encode, int bit_in, const 
     const int AG_M_MATCH = nlive, AG_M_MATCH2 = nlive + 1, AG_M_COLP = nlive + 2;
 #define AG_LIVE(k) (!S ? (k) : AG_FIXED ? AG_LIVE_S[k] : m->live[k])
 
-    for (int k = 0; k < nlive; k++) {
-        slot[k] = &m->bk[AG_LIVE(k)]->c[si];
-        st[k] = AG_STRETCH[ag_ctr_p(slot[k])];
-        st[nv + k] = ag_ctr_disagree(slot[k]);
-    }
+    for (int k = 0; k < nlive; k++) slot[k] = &m->bk[AG_LIVE(k)]->c[si];
+    ag_bank_votes(slot, nlive, st, st + nv);
+    for (int i = nv + nlive; i < lanes; i++) st[i] = 0;
 
     /* The match model: the bit the earlier occurrence predicts, if any. */
     int mbit = -1;
@@ -695,6 +739,7 @@ AG_INLINE int ag_bit_core(AgModel *m, AgCoder *k, int encode, int bit_in, const 
     int cbit = -1;
     U32 cstate = 0;
     slot[AG_M_COLP] = &m->cm[0][1];
+    st[AG_M_COLP] = 0;
     if (S && m->cvalid) {
         U32 e = (U32)m->expbyte;
         if (((e | 256) >> (8 - m->bitpos)) == m->c0) cbit = (int)(e >> (7 - m->bitpos)) & 1;
@@ -749,8 +794,7 @@ AG_INLINE int ag_bit_core(AgModel *m, AgCoder *k, int encode, int bit_in, const 
      * bias; then the structural mixers and APMs.
      */
     int lo4 = 0, lo5 = 0;
-    const int nfinal = S ? AG_NFINAL : AG_NFINAL0;
-    short f[AG_NFINAL];
+    short f[AG_GROUP] = { 0 };
     for (int j = 0; j < AG_NMIX0; j++) f[j] = AG_STRETCH[prm[j]];
     f[AG_NMIX0 + 0] = AG_STRETCH[pr1];
     f[AG_NMIX0 + 1] = AG_STRETCH[pr2];
@@ -767,12 +811,16 @@ AG_INLINE int ag_bit_core(AgModel *m, AgCoder *k, int encode, int bit_in, const 
     }
     short *w2 = m->w2[(m->c0 & 255) * 8 + (U32)m->bitpos
                       + (S && AGT(W2K) ? ((U32)m->ps.kind & 7u) * 2048u : 0u)];
-    int sum2 = 0;
-    for (int i = 0; i < nfinal; i++) sum2 += f[i] * w2[i];
-    int prf = ag_squash(sum2 >> 16);
+    int prf = ag_squash(ag_dot(f, w2, AG_GROUP) >> 16);
     int final = prf;
     if (final < 1) final = 1;
     if (final > 4094) final = 4094;
+
+    if ((m->bitpos & 3) == 3) {
+        U32 next = (m->c0 << 1) | (U32)(encode ? bit_in : final >> 11);
+        if (m->bitpos == 3) ag_prefetch_nibble(m, next);
+        else ag_prefetch_byte(m, (U8)next);
+    }
 
     int bit;
     /*
@@ -792,25 +840,21 @@ AG_INLINE int ag_bit_core(AgModel *m, AgCoder *k, int encode, int bit_in, const 
     else bit = ag_decode(k, final);
 
     /* Train both layers against their own error, then every vote. */
-    int err2 = ((bit << 12) - prf) * AG_MIXLR;
-    for (int i = 0; i < nfinal; i++) {
-        int d = (f[i] * err2 * 2) >> 16;
-        int nw = w2[i] + ((d + 1) >> 1);
-        if (nw > AG_WMAX) nw = AG_WMAX;
-        if (nw < -AG_WMAX) nw = -AG_WMAX;
-        w2[i] = (short)nw;
-    }
+    ag_train(w2, f, ((bit << 12) - prf) * AG_MIXLR, AG_GROUP);
     for (int j = 0; j < nmix; j++)
         if (w[j]) ag_train(w[j], st, ((bit << 12) - prm[j]) * AG_MIXLR, lanes);
-    for (int k = 0; k < nlive; k++) ag_ctr_update(slot[k], bit);
     if (cbit >= 0 && colp) ag_ctr_update(slot[AG_M_COLP], bit == cbit);
-    if (apmon & 1) ag_apm_update(&m->apm4, lo4, bit);
-    if (apmon & 2) ag_apm_update(&m->apm5, lo5, bit);
     if (mbit >= 0) ag_ctr_update(slot[AG_M_MATCH], bit == mbit);
     if (mbit2 >= 0) ag_ctr_update(slot[AG_M_MATCH2], bit == mbit2);
-    ag_apm_update(&m->apm1, lo1, bit);
-    ag_apm_update(&m->apm2, lo2, bit);
-    ag_apm_update(&m->apm3, lo3, bit);
+    int nb = nlive;
+    for (int k = 0; k < nlive; k++) bank[k] = slot[k];
+#define AG_APM(a, lo) (bank[nb] = &m->a.t[lo], bank[nb + 1] = bank[nb] + 1, nb += 2)
+    AG_APM(apm1, lo1); AG_APM(apm2, lo2); AG_APM(apm3, lo3);
+    if (apmon & 1) AG_APM(apm4, lo4);
+    if (apmon & 2) AG_APM(apm5, lo5);
+#undef AG_APM
+    if (m->shared_slot) for (int i = 0; i < nb; i++) ag_ctr_update(bank[i], bit);
+    else ag_bank_update(bank, nb, bit);
 
     if (mbit >= 0 && bit != mbit) m->mlen = 0;
     if (mbit2 >= 0 && bit != mbit2) m->mlen2 = 0;
@@ -980,8 +1024,7 @@ static void ag_byte(AgModel *m, U8 c) {
 
     /* Word model: identifier characters extend the hash, anything else ends
      * the word. */
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-        || (c >= '0' && c <= '9') || c == '_') {
+    if (ag_wordch(c)) {
         m->wordh = m->wordh * 0x6F4F2F1Du + c + 1;
     } else {
         if (m->wordh) m->word_prev = m->wordh;   /* remember the word just ended */
@@ -994,8 +1037,9 @@ static void ag_byte(AgModel *m, U8 c) {
      * per byte, where hzcm recomputed every order from scratch and paid
      * about twenty-four.
      */
-    for (int i = AG_MAXORD; i >= 1; i--)
-        m->h[i] = (m->h[i - 1] + c + 1) * AG_PRIME[i];
+    U32 old[AG_MAXORD];
+    memcpy(old, m->h, sizeof old);
+    for (int i = 0; i < AG_MAXORD; i++) m->h[i + 1] = (old[i] + c + 1) * AG_PRIME[i + 1];
 
     for (int i = 0; i < AG_NDIR0; i++) {
         int ord = AG_ORDER_OF[i];
@@ -1064,7 +1108,12 @@ static void ag_byte(AgModel *m, U8 c) {
         m->mindex2[idx2] = m->pos;
     }
 
-    if (m->fmt != AG_F_NONE) ag_struct_byte(m, c);
+    if (m->fmt != AG_F_NONE) {
+        ag_struct_byte(m, c);
+        /* these contexts need the whole byte; start their misses together */
+        for (int k = 0; k < m->nlive; k++)
+            if (m->live[k] >= AG_NDIR0) ag_table_prefetch(&m->shared, m->ctx[m->live[k]]);
+    }
 
     m->c0 = 1; m->c0n = 1; m->bitpos = 0;
     ag_set_buckets(m);
