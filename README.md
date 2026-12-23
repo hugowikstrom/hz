@@ -54,6 +54,82 @@ make                       # builds hz (DaVinci linked in), hzcm, hzjpg (needs l
 The archive suffix is `.hz` (the nvz-era `.nv` is always read). In
 running text the tool is written **hZ**; the command is `hz`.
 
+## The case for hZ, and the case against
+
+What hZ has over the other archivers, each point with the measurement
+behind it (the tables are under [Every corpus and model in one
+table](#every-corpus-and-model-in-one-table); gzip, zstd and xz were
+measured here, zip, 7-Zip and RAR were not, and what is said of them is
+what their formats do).
+
+**It reads the files before it packs them.** tar, zip, 7-Zip and RAR
+hand bytes to a general compressor; hZ first asks what the bytes are.
+
+* *Files that are already compressed.* A PNG is unfolded to its pixels
+  and a JPEG's Huffman layer is recoded, both restored bit for bit. On
+  the PNG corpus hZ is 13 to 16 % under `zstd -19` where `xz -9e` is 6 %
+  over it; on the photos it is 10 % under where gzip, zstd and xz all
+  land within 1 % of the input. No general compressor can do this,
+  whatever its level.
+* *Model weights.* A GGUF or safetensors file goes to a coder built for
+  tensors: 4 to 13 % under zstd, packed 3 to 34 times faster, and on
+  unquantised weights unpacked two to three times faster as well.
+* *Copies.* A file that occurs twice is stored once, however far apart
+  the two are: 29 % of the bytes of the PNG corpus and 47 % of the GIF
+  corpus are copies. zip stores each again; a solid 7-Zip or RAR archive
+  finds a copy only if it lies within the dictionary.
+* *Order.* Similar files are placed next to each other before they are
+  compressed, so the compressor's window is spent on neighbours that
+  resemble each other, not on the order the directory happened to have.
+
+**One switch, and it means time.** `fast`, `normal`, `smal`: the mode
+says how long you are willing to wait and hZ picks the codec, block by
+block, by trying them on a sample. There are no levels, dictionary
+sizes or filters to tune, and a tree of mixed content gets a different
+codec for its text, its images and its binaries without being told.
+
+**xz's size in a fraction of xz's time.** `normal` lands within a
+percent or two of `xz -9e` on text and code and packs them in 8 s
+against 48 (source code), 11 against 118 (enwik8), 13 against 154
+(Silesia) and 122 against 1 322 (logs), because the LZMA2 encoder runs
+on every core. `fast` packs 12 to 87 times faster than `zstd -19`.
+
+**The smallest archive when time does not matter.** `smal` is 18 to
+68 % under `zstd -19` on code, text and logs, and 13 to 61 % under
+`xz -9e`. Neither xz nor zstd has a setting that reaches it; among the
+archivers above only a context mixer could.
+
+**Proven at pack time.** Every transform is run backwards before the
+archive is written, and what does not come back bit for bit is stored
+raw. `hz -t` checks every file against its hash. The same tree packed
+twice gives the same blocks.
+
+**Nothing is locked in.** The command line is gzip's and tar's. The xz
+and zstd blocks inside an archive are ordinary xz and zstd streams;
+`hz pack --portable` writes an archive that a single Python file with
+no dependencies can unpack on macOS and Windows; there is a native
+`hz.exe`. The source is GPL-2.0-only and builds with `make`.
+
+And where another tool is the better choice:
+
+* **You unpack often.** zstd unpacks faster than hZ on all nine corpora,
+  from 3 to 34 times in `normal`, and `smal` unpacks as slowly as it
+  packs, hundreds of times slower than zstd. An archive that is read
+  every day belongs in zstd, or in hZ `fast`.
+* **You need a password, a recovery record or a pipe.** hZ has no
+  encryption (7-Zip, RAR and zip do), no redundancy against a damaged
+  medium (RAR does), and does not read from stdin.
+* **The receiver has nothing installed.** zip opens everywhere, tar.gz
+  and tar.xz nearly everywhere. An hZ archive needs hz or its Python
+  reader.
+* **Memory is short.** hZ holds on the order of 1.4 times the tree in
+  memory while packing.
+* **The data is already compressed and not PNG, JPEG or weights.** On
+  film and GIF every packer here ends within a percent of the others,
+  and zstd gets there first.
+* **A format with one implementation and one author** is a risk tar, zip
+  and xz do not carry. The format is new, where theirs have had decades.
+
 ## The command line is gzip's
 
 The surface is gzip's because gzip's surface is the one your fingers
