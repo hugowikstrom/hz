@@ -5,8 +5,8 @@ Reads results/<corpus>.json and results/models.json.  zstd -19 --long is
 the reference: its cell is archive bytes as a percentage of the input,
 seconds to pack and seconds to unpack.  Every other cell (gzip -6,
 xz -9e, hz fast, normal and smal) is the archive's size against zstd's,
-minus for smaller and plus for larger, and its pack and unpack time as a
-percentage of zstd's.  The best of each of the three on a line is in bold.  Nothing is
+minus for smaller and plus for larger, and how many times faster or
+slower than zstd it packs and unpacks.  The best of each of the three on a line is in bold.  Nothing is
 measured here.
 
     python3 benchmark/overview.py           English, for the README
@@ -15,7 +15,7 @@ measured here.
                                             stdout; report/img/against-zstd.png
                                             is that page through
         google-chrome --headless --no-sandbox --hide-scrollbars \\
-            --force-device-scale-factor=2 --window-size=1240,678 \\
+            --force-device-scale-factor=2 --window-size=1240,696 \\
             --screenshot=report/img/against-zstd.png page.html
 """
 import json
@@ -50,21 +50,30 @@ def bold(text, yes):
     return f"**{text}**" if yes else text
 
 
-def line(name, raw, rows):
-    """rows: the six measurements in COLUMNS order; zstd, the second, is the reference."""
-    ref = rows[1]
-    least = [min(r[k] for r in rows) for k in ("byte", "packsek", "uppacksek")]
-    cells = []
-    for r in rows:
-        best = [r[k] == m for k, m in zip(("byte", "packsek", "uppacksek"), least)]
-        if r is ref:
-            parts = [f"{100 * r['byte'] / raw:.1f} %", f"{seconds(r['packsek'])} s", f"{seconds(r['uppacksek'])} s"]
-        else:
-            parts = [f"{100 * (r['byte'] / ref['byte'] - 1):+.1f} %".replace("-", "−"),
-                     f"{100 * r['packsek'] / ref['packsek']:.0f} %",
-                     f"{100 * r['uppacksek'] / ref['uppacksek']:.0f} %"]
-        cells.append("\u00a0· ".join(bold(t, b) for t, b in zip(parts, best)).replace(" ", "\u00a0"))
-    return f"| {name} | " + " | ".join(cells) + " |"
+def times(t, ref, words):
+    """A time against the reference's as a ratio: '4.0× faster', '28× slower'."""
+    q = ref / t if t <= ref else t / ref
+    n = f"{q:.1f}" if q < 9.95 else f"{q:.0f}"
+    return words[2] if n == "1.0" else f"{n}× {words[0] if t <= ref else words[1]}"
+
+
+def block(name, raw, rows, words):
+    """Three table lines for one corpus: size, pack, unpack.  rows are the six
+    measurements in COLUMNS order; zstd, the second, is the reference."""
+    ref, out = rows[1], []
+    for label, key in zip(words[3:], ("byte", "packsek", "uppacksek")):
+        least = min(r[key] for r in rows)
+        cells = []
+        for r in rows:
+            if r is ref:
+                text = f"{100 * r[key] / raw:.1f} %" if key == "byte" else f"{seconds(r[key])} s"
+            elif key == "byte":
+                text = f"{100 * (r[key] / ref[key] - 1):+.1f} %".replace("-", "−")
+            else:
+                text = times(r[key], ref[key], words)
+            cells.append(bold(text, r[key] == least).replace(" ", "\u00a0"))
+        out.append(f"| {name if key == 'byte' else ''} | {label} | " + " | ".join(cells) + " |")
+    return out
 
 
 def table_rows():
@@ -87,7 +96,7 @@ ROW, TOP, LEFT, STRIP, GAP = 34, 104, 168, 320, 34
 def figure():
     import math
     data = list(table_rows())
-    height = TOP + ROW * len(data) + 64
+    height = TOP + ROW * len(data) + 82
     out = [f'<!doctype html><meta charset="utf-8"><body style="margin:0;background:#fff">'
            f'<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="{height}" '
            f'font-family="Inter, Helvetica Neue, Arial, sans-serif">',
@@ -102,8 +111,8 @@ def figure():
         out.append(f'<text x="{x + 18}" y="37.500" font-size="13.500" fill="#191919">{label}</text>')
         x += 120
     strips = [("archive size against zstd", "byte", [-60, -40, -20, 0, 20, 40, 60, 80], None),
-              ("pack time, times zstd's", "packsek", [0.01, 0.1, 1, 10, 100], "log"),
-              ("unpack time, times zstd's", "uppacksek", [0.1, 1, 10, 100, 1000], "log")]
+              ("pack time against zstd", "packsek", [0.01, 0.1, 1, 10, 100], "log"),
+              ("unpack time against zstd", "uppacksek", [0.1, 1, 10, 100, 1000], "log")]
     for i, (title, key, ticks, kind) in enumerate(strips):
         x0 = LEFT + i * (STRIP + GAP)
         lo, hi = (math.log10(ticks[0]), math.log10(ticks[-1])) if kind else (ticks[0] - 10, ticks[-1] + 5)
@@ -116,11 +125,16 @@ def figure():
                    f'fill="#191919">{title}</text>')
         for t in ticks:
             ref = t == (1 if kind else 0)
-            label = (f"{t:g}×" if kind else f"{t:+d} %".replace("-", "−")) if not ref else "zstd"
+            label = "zstd" if ref else f"{t:+d} %".replace("-", "−") if not kind else \
+                f"{1 / t:g}×" if t < 1 else f"{t:g}×"
             out.append(f'<line x1="{at(t):.1f}" x2="{at(t):.1f}" y1="{TOP}" y2="{TOP + ROW * len(data)}" '
                        f'stroke="{"#191919" if ref else "#e6e6e6"}" stroke-width="{1.500 if ref else 1}"/>')
             out.append(f'<text x="{at(t):.1f}" y="{TOP + ROW * len(data) + 18}" font-size="11.500" '
                        f'text-anchor="middle" fill="#666">{label}</text>')
+        out.append(f'<text x="{at(1 if kind else 0) - 12:.1f}" y="{TOP + ROW * len(data) + 36}" font-size="11.500" '
+                   f'text-anchor="end" fill="#666">← {"faster" if kind else "smaller"}</text>')
+        out.append(f'<text x="{at(1 if kind else 0) + 12:.1f}" y="{TOP + ROW * len(data) + 36}" font-size="11.500" '
+                   f'fill="#666">{"slower" if kind else "larger"} →</text>')
         for j, (name, raw, rows) in enumerate(data):
             y = TOP + ROW * j + ROW / 2
             if i == 0:
@@ -150,10 +164,13 @@ def main():
         return figure()
 
     comma = "--sv" in sys.argv
-    lines = ["| | " + " | ".join(c[0] + (" (reference)" if i == 1 else "") for i, c in enumerate(COLUMNS)) + " |",
-             "|:--|" + "--:|" * len(COLUMNS)]
+    words = (("snabbare", "långsammare", "som zstd", "storlek", "packning", "uppackning") if comma else
+             ("faster", "slower", "as zstd", "size", "pack", "unpack"))
+    lines = ["| | | " + " | ".join(c[0] + ((" (referens)" if comma else " (reference)") if i == 1 else "")
+                                   for i, c in enumerate(COLUMNS)) + " |",
+             "|:--|:--|" + "--:|" * len(COLUMNS)]
     for name, raw, rows in table_rows():
-        lines.append(line(name, raw, rows))
+        lines += block(name, raw, rows, words)
     out = "\n".join(lines)
     print(out.replace(".", ",").replace("2,5\u20110,5B", "2.5\u20110.5B") if comma else out)
 
