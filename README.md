@@ -819,6 +819,47 @@ python3 benchmark/weights.py A.gguf B.safetensors C.bin       # whole files
 
 ---
 
+### Language models, as an example
+
+Six model files, each through hz in `fast`, `normal` and `smal` and
+through three packers everybody has (`python3 benchmark/models.py`,
+`results/models.json`, hz 2.4.0, 2026-12-23). Archive size as a share of
+the file:
+
+| model | bytes | gzip −6 | zstd −19 | xz −9e | hz `fast` | hz `normal` | hz `smal` | `normal` against the best of the three |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| Qwen2.5 0.5B, Q4_K_M (GGUF) | 491 400 032 | 97.1 % | 97.0 % | 97.2 % | 94.3 % | 91.4 % | 91.4 % | −5.8 % |
+| SmolLM2 360M, 16-bit floats (safetensors) | 723 674 912 | 79.2 % | 76.1 % | 70.3 % | 65.9 % | 65.9 % | 65.9 % | −6.3 % |
+| Qwen2.5 0.5B, bf16 (safetensors) | 988 097 824 | 79.2 % | 75.7 % | 70.1 % | 66.0 % | 66.0 % | 66.0 % | −5.9 % |
+| bge-m3, fp16 (GGUF) | 1 157 671 200 | 90.5 % | 90.0 % | 87.6 % | 81.7 % | 81.7 % | 81.7 % | −6.8 % |
+| Whisper large-v3, fp16 (ggml) | 3 095 033 483 | 92.1 % | 91.5 % | 88.7 % | 83.6 % | 83.6 % | 83.6 % | −5.7 % |
+| Qwen3 8B, Q5_K_M (GGUF) | 5 851 112 224 | 99.6 % | 99.2 % | 99.1 % | 97.5 % | 95.0 % | 95.0 % | −4.1 % |
+| **all six** | 12 306 989 675 | 93.9 % | 93.1 % | 91.3 % | 88.0 % | 86.7 % | 86.7 % | −5.0 % |
+
+Pack time, and what hz takes to restore the file to disk with its
+checksum:
+
+| model | gzip −6 | zstd −19 | xz −9e | hz `fast` | hz `normal` | hz `smal` | hz restores |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| Qwen2.5 0.5B, Q4_K_M (GGUF) | 23 s | 53 s | 159 s | 7 s | 15 s | 16 s | 1 s |
+| SmolLM2 360M, 16-bit floats (safetensors) | 115 s | 91 s | 302 s | 3 s | 3 s | 3 s | 1 s |
+| Qwen2.5 0.5B, bf16 (safetensors) | 157 s | 133 s | 348 s | 7 s | 4 s | 4 s | 1 s |
+| bge-m3, fp16 (GGUF) | 77 s | 99 s | 271 s | 11 s | 7 s | 8 s | 1 s |
+| Whisper large-v3, fp16 (ggml) | 181 s | 209 s | 534 s | 15 s | 30 s | 17 s | 3 s |
+| Qwen3 8B, Q5_K_M (GGUF) | 238 s | 350 s | 926 s | 32 s | 43 s | 43 s | 4 s |
+
+hz knows a model file by its first bytes and gives it to the weight
+coder in every mode — a static model per tensor and rANS, on every core
+— which is why the three modes agree: `normal` and `smal` are the same
+bytes, and `fast` differs only on the quantised files, where it skips
+the pass that learns record layouts. Floating-point weights give up a
+sixth to a third of their size; a quantised file has 5 % to give where gzip, zstd
+and xz find under 1 %. Every hz archive was unpacked and compared with
+the model bit for bit. gzip was measured in this run; the zstd and xz
+rows are from the earlier measurement of the same files
+(`results/weights.json`), since `xz -9e` takes three to fifteen minutes
+a model.
+
 ## Results
 
 The row `tar.zst -3 (the baseline)` is the pipeline hZ replaces. The

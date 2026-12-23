@@ -1,0 +1,332 @@
+[
+ {
+  "fil": "qwen2.5-0.5b-q4_k_m.gguf",
+  "rabyte": 491400032,
+  "rader": [
+   {
+    "packare": "hz fast",
+    "byte": 463297441,
+    "packsek": 6.6,
+    "uppacksek": 0.7,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz normal",
+    "byte": 448911718,
+    "packsek": 14.8,
+    "uppacksek": 0.7,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz smal",
+    "byte": 448911718,
+    "packsek": 16.0,
+    "uppacksek": 0.9,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "gzip -6",
+    "byte": 476965765,
+    "packsek": 22.6,
+    "uppacksek": 3.2,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 476500491,
+    "packsek": 53.3,
+    "uppacksek": 0.5,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 477688136,
+    "packsek": 159.3,
+    "uppacksek": 6.6,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   }
+  ]
+ },
+ {
+  "fil": "smollm2-360m.safetensors",
+  "rabyte": 723674912,
+  "rader": [
+   {
+    "packare": "hz fast",
+    "byte": 476794910,
+    "packsek": 3.2,
+    "uppacksek": 1.4,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz normal",
+    "byte": 476794910,
+    "packsek": 3.0,
+    "uppacksek": 0.9,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz smal",
+    "byte": 476794910,
+    "packsek": 3.0,
+    "uppacksek": 1.1,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "gzip -6",
+    "byte": 573038282,
+    "packsek": 115.2,
+    "uppacksek": 6.6,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 550605803,
+    "packsek": 90.8,
+    "uppacksek": 3.0,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 508586028,
+    "packsek": 301.5,
+    "uppacksek": 11.0,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   }
+  ]
+ },
+ {
+  "fil": "qwen2.5-0.5b-bf16.safetensors",
+  "rabyte": 988097824,
+  "rader": [
+   {
+    "packare": "hz fast",
+    "byte": 651952978,
+    "packsek": 6.6,
+    "uppacksek": 1.3,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz normal",
+    "byte": 651952978,
+    "packsek": 3.9,
+    "uppacksek": 1.1,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz smal",
+    "byte": 651952978,
+    "packsek": 3.9,
+    "uppacksek": 1.2,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "gzip -6",
+    "byte": 782532812,
+    "packsek": 157.3,
+    "uppacksek": 9.1,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 748323832,
+    "packsek": 133.0,
+    "uppacksek": 3.7,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 693112636,
+    "packsek": 348.5,
+    "uppacksek": 11.4,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   }
+  ]
+ },
+ {
+  "fil": "bge-m3-FP16.gguf",
+  "rabyte": 1157671200,
+  "rader": [
+   {
+    "packare": "hz fast",
+    "byte": 945450585,
+    "packsek": 11.3,
+    "uppacksek": 1.2,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz normal",
+    "byte": 945450585,
+    "packsek": 7.2,
+    "uppacksek": 1.3,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz smal",
+    "byte": 945450585,
+    "packsek": 7.5,
+    "uppacksek": 1.5,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "gzip -6",
+    "byte": 1047836120,
+    "packsek": 77.4,
+    "uppacksek": 8.9,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 1042321315,
+    "packsek": 99.3,
+    "uppacksek": 2.8,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 1013983508,
+    "packsek": 271.4,
+    "uppacksek": 12.2,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   }
+  ]
+ },
+ {
+  "fil": "ggml-large-v3.bin",
+  "rabyte": 3095033483,
+  "rader": [
+   {
+    "packare": "hz fast",
+    "byte": 2587936036,
+    "packsek": 15.4,
+    "uppacksek": 3.4,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz normal",
+    "byte": 2587936036,
+    "packsek": 30.1,
+    "uppacksek": 3.2,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz smal",
+    "byte": 2587936036,
+    "packsek": 17.2,
+    "uppacksek": 2.5,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "gzip -6",
+    "byte": 2849457629,
+    "packsek": 181.1,
+    "uppacksek": 23.5,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 2833367480,
+    "packsek": 209.1,
+    "uppacksek": 6.6,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 2743824260,
+    "packsek": 534.0,
+    "uppacksek": 14.4,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   }
+  ]
+ },
+ {
+  "fil": "Qwen3-8B-Q5_K_M.gguf",
+  "rabyte": 5851112224,
+  "rader": [
+   {
+    "packare": "hz fast",
+    "byte": 5703375174,
+    "packsek": 32.4,
+    "uppacksek": 6.2,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz normal",
+    "byte": 5560734760,
+    "packsek": 43.3,
+    "uppacksek": 4.5,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "hz smal",
+    "byte": 5560734762,
+    "packsek": 42.7,
+    "uppacksek": 4.8,
+    "identisk": true,
+    "kodek": "weights"
+   },
+   {
+    "packare": "gzip -6",
+    "byte": 5829835304,
+    "packsek": 238.3,
+    "uppacksek": 17.6,
+    "identisk": true
+   },
+   {
+    "packare": "zstd -19 --long",
+    "byte": 5802211981,
+    "packsek": 349.6,
+    "uppacksek": 5.9,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   },
+   {
+    "packare": "xz -9e",
+    "byte": 5797801120,
+    "packsek": 926.1,
+    "uppacksek": 9.0,
+    "avkodsek": null,
+    "identisk": true,
+    "tidigare": true
+   }
+  ]
+ }
+]
