@@ -28,8 +28,8 @@
 #include "tree.hpp"
 #include "json.hpp"
 #include "transform.hpp"
-#include <sys/stat.h>
-#include <unistd.h>
+#include "os.hpp"
+#include "names.hpp"
 #include <cstring>
 #include <algorithm>
 #include <future>
@@ -176,11 +176,10 @@ Register read_register_v2(const u8 *d, size_t n) {
     if (r.version >= 3) {
         r.created_epoch = in.i64v();
         char buf[32] = "";
-        time_t t = (time_t)r.created_epoch;
         struct tm tm{};
         // localtime, not gmtime: v2 wrote local time as a string, and
         // `nvz list` must show the same thing for both formats.
-        if (localtime_r(&t, &tm)) strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tm);
+        if (os::local_time(r.created_epoch, &tm)) strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tm);
         r.created = buf;
     } else {
         r.created = in.strv();
@@ -362,15 +361,15 @@ std::string canonical_mode(const std::string &mode) {
 }
 
 u64 file_size(const std::string &p) {
-    struct stat st;
-    if (stat(p.c_str(), &st) != 0) throw Error(p + ": does not exist");
-    return (u64)st.st_size;
+    const os::Stat st = os::stat(p, true);
+    if (!st) throw Error(p + ": does not exist");
+    return st.size;
 }
 
 Register read_register(const std::string &archive) {
     u64 n = file_size(archive);
     if (n < sizeof MAGIC + 16) throw Error("Not an hz archive.");
-    FILE *f = fopen(archive.c_str(), "rb");
+    FILE *f = os::open(archive, "rb");
     if (!f) throw Error(archive + ": cannot open");
     u8 magic[sizeof MAGIC];
     if (fread(magic, 1, sizeof magic, f) != sizeof magic || memcmp(magic, MAGIC, sizeof MAGIC)) {
@@ -459,13 +458,15 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         const char *e = getenv("HZ_XZ");
         xz_set_engine(e ? e : smallest ? "both" : "fast");
     }
-    char real[4096];
-    if (!realpath(root_in.c_str(), real)) throw Error(root_in + ": does not exist");
-    std::string root = real;
+    if (os::WINDOWS && o.mode == "gpu") throw Error("mode gpu is not part of the Windows build");
+    const std::string root = os::real_path(root_in);
+    if (root.empty()) throw Error(root_in + ": does not exist");
+    // Where a name of the tree is read from: see Members in tree.hpp.
+    auto at = [&](const std::string &rel) { return tree_path(root, o.top, rel); };
     auto say = [&](const std::string &s) { if (!o.quiet) { printf("%s\n", s.c_str()); fflush(stdout); } };
 
     size_t skipped = 0;
-    std::vector<Entry> entries = scan_tree(root, &skipped, o.follow_top, o.exclude,
+    std::vector<Entry> entries = scan_tree(root, &skipped, o.top, o.exclude,
         o.root_name == "." ? "" : (o.root_name.empty() ? root.substr(root.find_last_of('/') + 1) : o.root_name) + "/");
     if (o.root_name == "." && !entries.empty()) {   // the scratch root has no mode or time worth keeping
         entries[0].mode = 0755; entries[0].mtime_ns = 0;
@@ -511,7 +512,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 for (;;) {
                     const size_t i = next->fetch_add(1); if (i >= todo.size() || late_sums.stop) return;
                     try {
-                        Mapped m(root + "/" + entries[file_index[todo[i]]].path);
+                        Mapped m(at(entries[file_index[todo[i]]].path));
                         Blake2b sum;
                         for (size_t at = 0; at < m.n && !late_sums.stop; at += (size_t)64 << 20)
                             sum.update(m.p + at, std::min<size_t>((size_t)64 << 20, m.n - at));
@@ -529,12 +530,12 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         // the kernel can take back, and a model file may be larger than
         // the memory it is packed in.
         if (p.size >= MAP_FROM) {
-            Mapped m(root + "/" + p.path);
+            Mapped m(at(p.path));
             if (!late[k]) blake2b128(m.p, m.n, hashes[k].data());
             classes[k] = classify(p.path, m.p, m.n);
             return;
         }
-        Byte d = read_file(root + "/" + p.path);
+        Byte d = read_file(at(p.path));
         blake2b128(d.data(), d.size(), hashes[k].data());
         classes[k] = classify(p.path, d.data(), d.size());
     });
@@ -715,7 +716,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         parallel_for(objects.size(), jobs, [&](size_t k) {
             const Object &ob = objects[k];
             if (ob.size < WEIGHTS_FROM || ob.cls == "png" || ob.cls == "jpeg") return;
-            const Mapped m(root + "/" + ob.source);
+            const Mapped m(at(ob.source));
             weights[k] = wts_wants(m.p, m.n);
         });
     auto alone = [&](const Object &ob) {
@@ -730,7 +731,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
         parallel_for(count, jobs, [&](size_t k) {
             Object &ob = objects[start + k];
             if (alone(ob)) return;
-            Byte d = read_file(root + "/" + ob.source);
+            Byte d = read_file(at(ob.source));
             if (d.size() != ob.size) throw Error(ob.source + ": file changed during packing");
             if (do_transform && ob.cls == "png")
                 result[k] = png_unfold(d, PNG_INFLATION_CAP);
@@ -746,7 +747,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 nb.b.index = (u32)blocks.size();
                 nb.b.cls = cls;
                 nb.b.codec = weights[start + k] ? "wts" : codecs.count(cls) ? codecs[cls] : "probe";
-                nb.map = Mapped(root + "/" + ob.source);
+                nb.map = Mapped(at(ob.source));
                 if (nb.map.n != ob.size) throw Error(ob.source + ": file changed during packing");
                 ob.blk = nb.b.index; ob.off = 0; ob.len = nb.map.n;
                 blocks.push_back(std::move(nb));
@@ -1024,7 +1025,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     });
 
     // --- 6. write the archive -------------------------------------------------
-    FILE *out = fopen(archive.c_str(), "wb");
+    FILE *out = os::open(archive, "wb");
     if (!out) throw Error(archive + ": cannot write");
     // Every write is checked, and an archive that did not finish is removed
     // rather than left behind looking valid. See write_checked in util.cpp:
@@ -1032,7 +1033,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // success must mean the bytes are on disk.
     struct Cleanup {
         const std::string &name; FILE *f; bool done = false;
-        ~Cleanup() { if (!done) { if (f) fclose(f); unlink(name.c_str()); } }
+        ~Cleanup() { if (!done) { if (f) fclose(f); os::remove(name); } }
     } cleanup{archive, out};
     write_checked(out, MAGIC, sizeof MAGIC, archive);
     u64 pos = sizeof MAGIC;
@@ -1119,11 +1120,13 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     std::string built;
     for (size_t i = 0; i <= target.size(); i++) {
         if (i == target.size() || target[i] == '/') {
-            if (!built.empty() && mkdir(built.c_str(), 0755) != 0 && errno != EEXIST)
+            if (!built.empty() && !os::make_dir(built, 0755))
                 throw Error(built + ": cannot create");
         }
         if (i < target.size()) built += target[i];
     }
+    const bool win = windows_names();
+    auto known = [&](const std::string &p) { return win ? windows_fold(p) : p; };
     // The register is somebody else's bytes, and it says where files go.
     // A name is taken only if it stays below the target: not absolute, no
     // ".." in it, and not underneath something the same archive creates as
@@ -1147,18 +1150,26 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         };
         if (!reg.flat && reg.root != "." && (reg.root.empty() || reg.root.find('/') != std::string::npos || !below(reg.root)))
             throw Error("the archive names a root outside the target");
+        // On Windows a name has more spellings than one, and more ways
+        // out: names.hpp has the rules.  A name is then known by its fold.
+        if (win && !reg.flat && reg.root != "." && windows_refuses(reg.root))
+            throw Error(reg.root + ": " + windows_refuses(reg.root));
         // And a name is taken once.  A link and a file of one name is a
         // file written to wherever the link points.
         std::set<std::string> links, seen;
         for (const Entry &q : reg.entries) {
             if (!below(q.path)) throw Error(q.path + ": the archive names a path outside the target");
+            if (win && windows_refuses(q.path)) throw Error(q.path + ": " + windows_refuses(q.path));
             if (q.path.empty() && q.kind != Kind::Dir) throw Error("the archive's root is not a directory");
-            if (!seen.insert(q.path).second) throw Error(q.path + ": the archive names it twice");
-            if (q.kind == Kind::Link) links.insert(q.path);
+            if (!seen.insert(known(q.path)).second) throw Error(q.path + ": the archive names it twice");
+            if (q.kind == Kind::Link) links.insert(known(q.path));
         }
-        if (!links.empty()) for (const Entry &q : reg.entries)
+        if (!links.empty()) for (const Entry &q : reg.entries) {
             for (size_t cut = q.path.find('/'); cut != std::string::npos; cut = q.path.find('/', cut + 1))
-                if (links.count(q.path.substr(0, cut))) throw Error(q.path + ": the archive writes through its own link");
+                if (links.count(known(q.path.substr(0, cut)))) throw Error(q.path + ": the archive writes through its own link");
+            if (win && windows_short_name(q.path))
+                throw Error(q.path + ": could be the short name of a link the archive creates");
+        }
         for (const Object &ob : reg.objects) {
             if (ob.blk >= reg.blocks.size() || (!ob.transform.empty() && ob.rblk >= reg.blocks.size()))
                 throw Error("the register names a block that is not there");
@@ -1226,11 +1237,11 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         for (const Entry &e : reg.entries) {
             const std::string s = wanted(e) ? place(e) : "";
             if (s.empty()) continue;
-            auto was = placed.find(s);
+            auto was = placed.find(known(s));
             if (was != placed.end() && !(was->second == Kind::Dir && e.kind == Kind::Dir))
                 throw Error(s + ": two members land on this name with the components taken off");
-            placed[s] = e.kind;
-            if (e.kind == Kind::Link) links.insert(s);
+            placed[known(s)] = e.kind;
+            if (e.kind == Kind::Link) links.insert(known(s));
         }
         if (!links.empty()) for (const auto &pl : placed)
             for (size_t cut = pl.first.find('/', target.size() + 1); cut != std::string::npos; cut = pl.first.find('/', cut + 1))
@@ -1240,7 +1251,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // Each block is decompressed once and kept in memory while the files
     // are written out.
     std::vector<Byte> block_data(reg.blocks.size());
-    FILE *f = fopen(archive.c_str(), "rb");
+    FILE *f = os::open(archive, "rb");
     if (!f) throw Error(archive + ": cannot open");
     // A large block of the weight coder that is one whole file is not
     // unpacked into memory at all: its file is written a window of parts at
@@ -1309,7 +1320,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         if (bare && p.path.empty()) continue;       // the root dir belongs to the archive, not the target
         std::string s = place(p);
         if (s.empty()) continue;
-        if (mkdir(s.c_str(), 0700) != 0 && errno != EEXIST)
+        if (!os::make_dir(s, 0700))
             throw Error(s + ": cannot create");
     }
     // Files are written in parallel — not for the disks but for the
@@ -1317,6 +1328,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // photos in sequence is two minutes where 24 abreast is eight seconds.
     // Directories already exist and no two entries write the same file,
     // so the only shared state is the blocks, which are only read.
+    std::atomic<size_t> no_link{0};
     std::vector<const Entry*> file_entries;
     for (const Entry &q : reg.entries)
         if (q.kind != Kind::Dir && wanted(q) == 1 && !place(q).empty()) file_entries.push_back(&q);
@@ -1324,16 +1336,23 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         const Entry &p = *file_entries[fi];
         std::string s = place(p);
         if (p.kind == Kind::Link) {
-            unlink(s.c_str());
-            if (symlink(p.target.c_str(), s.c_str()) != 0) throw Error(s + ": cannot create the link");
+            os::remove(s);
+            if (!os::make_link(p.target, s)) {
+                // Windows keeps links for those with the privilege.  The
+                // rest of the archive is still theirs to have: the link is
+                // left out and counted, never replaced by what it names.
+                if (!os::WINDOWS) throw Error(s + ": cannot create the link");
+                no_link++;
+                return;
+            }
             set_metadata(s, 0, p.mtime_ns, true);
         } else if (p.kind == Kind::File) {
             if (p.obj < 0 || (size_t)p.obj >= reg.objects.size()) throw Error(s + ": entry points wrong");
             const Object &ob = reg.objects[(size_t)p.obj];
             if (ob.blk < streamed.size() && streamed[ob.blk]) {
                 const Block &bl = reg.blocks[ob.blk];
-                unlink(s.c_str());              // what is there may be a link, or have other names
-                FILE *wf = fopen(s.c_str(), "wb");
+                os::remove(s);                  // what is there may be a link, or have other names
+                FILE *wf = os::open(s, "wb");
                 if (!wf) throw Error(s + ": cannot write");
                 // A container whose parts carry sums is checked part by
                 // part, on every core, as it is decoded; the one sum over
@@ -1371,13 +1390,13 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
                         if (bl.clen != bl.raw_len) throw Error(s + ": a stored block of the wrong length");
                         for (u64 at = 0; at < bl.clen; at += (u64)64 << 20) sink(packed + at, (size_t)std::min<u64>((u64)64 << 20, bl.clen - at));
                     }
-                } catch (...) { fclose(wf); unlink(s.c_str()); throw; }   // half a model is worse than none
+                } catch (...) { fclose(wf); os::remove(s); throw; }   // half a model is worse than none
                 // A flush that fails leaves a short file, and when the
                 // parts were checked one by one nothing later would notice.
-                try { close_checked(wf, s, true); } catch (...) { unlink(s.c_str()); throw; }
+                try { close_checked(wf, s, true); } catch (...) { os::remove(s); throw; }
                 if (!by_part) {
                     u8 h[16]; sum.final(h);
-                    if (memcmp(h, ob.hash, reg.hash_len)) { unlink(s.c_str()); throw Error(s + ": content does not match the register"); }
+                    if (memcmp(h, ob.hash, reg.hash_len)) { os::remove(s); throw Error(s + ": content does not match the register"); }
                 }
                 set_metadata(s, p.mode, p.mtime_ns, false);
                 return;
@@ -1407,7 +1426,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
             // file they run side by side. Below 8 MiB a thread costs more
             // than it saves, and the file loop is already parallel.
             u8 h[16];
-            unlink(s.c_str());                  // what is there may be a link, or have other names
+            os::remove(s);                      // what is there may be a link, or have other names
             if (len >= (8u << 20)) {
                 std::thread hasher([&] { blake2b128(data, len, h); });
                 try { write_file(s, data, len); }
@@ -1420,7 +1439,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
             // A file that failed its check is removed, as gzip removes
             // the output of a stream that failed its CRC: what is left on
             // disk after an error should not look like the file.
-            if (memcmp(h, ob.hash, reg.hash_len)) { unlink(s.c_str()); throw Error(s + ": content does not match the register"); }
+            if (memcmp(h, ob.hash, reg.hash_len)) { os::remove(s); throw Error(s + ": content does not match the register"); }
             set_metadata(s, p.mode, p.mtime_ns, false);
         }
     });
@@ -1433,6 +1452,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         if (s.empty()) continue;
         set_metadata(s, it->mode, it->mtime_ns, false);
     }
+    if (no_link)
+        fprintf(stderr, "  warning: %zu symbolic links were not created (Windows asks a privilege for them)\n", no_link.load());
     double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     say(strf("  done in %.1fs", sec));
 }
@@ -1444,25 +1465,21 @@ u64 pack_file(const std::string &file, const std::string &archive, const PackOpt
     // boundary) the file is copied, which may cost.
     std::string dir = archive.substr(0, archive.find_last_of('/') + 1);
     if (dir.empty()) dir = ".";
-    char tmpl[4096];
-    snprintf(tmpl, sizeof tmpl, "%s/hz-one-XXXXXX", dir.c_str());
-    if (!mkdtemp(tmpl)) throw Error("could not create scratch space");
-    std::string d = tmpl;
+    const std::string d = os::make_temp_dir(dir + "/hz-one-");
+    if (d.empty()) throw Error("could not create scratch space");
     std::string base = name.empty() ? file.substr(file.find_last_of('/') + 1) : name;
     std::string inner = d + "/" + base;
-    if (link(file.c_str(), inner.c_str()) != 0) {
+    if (!os::hard_link(file, inner)) {
         Byte content = read_file(file);
         write_file(inner, content.data(), content.size());
-        struct stat st;
-        if (stat(file.c_str(), &st) == 0)
-            set_metadata(inner, st.st_mode & 07777,
-                         (i64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec, false);
+        if (const os::Stat st = os::stat(file, true))
+            set_metadata(inner, st.mode, st.mtime_ns, false);
     }
     PackOpts po = o; po.flat = true;
     u64 bytes;
     try { bytes = pack(d, archive, po); }
-    catch (...) { unlink(inner.c_str()); rmdir(d.c_str()); throw; }
-    unlink(inner.c_str()); rmdir(d.c_str());
+    catch (...) { os::remove(inner); os::remove_dir(d); throw; }
+    os::remove(inner); os::remove_dir(d);
     return bytes;
 }
 
@@ -1471,17 +1488,15 @@ void unpack_file(const std::string &archive, const std::string &target, const Pa
     // does not exist at all or is complete, never half-written.
     std::string dir = target.substr(0, target.find_last_of('/') + 1);
     if (dir.empty()) dir = ".";
-    char tmpl[4096];
-    snprintf(tmpl, sizeof tmpl, "%s/hz-one-XXXXXX", dir.c_str());
-    if (!mkdtemp(tmpl)) throw Error("could not create scratch space");
-    std::string d = tmpl;
+    const std::string d = os::make_temp_dir(dir + "/hz-one-");
+    if (d.empty()) throw Error("could not create scratch space");
     try {
         PackOpts po = o; po.quiet = true;
         unpack(archive, d, po);
         Register reg = read_register(archive);
         std::string name = archived_name(reg);
         if (name.empty()) throw Error(archive + ": not a single-file archive");
-        if (rename((d + "/" + name).c_str(), target.c_str()) != 0)
+        if (!os::rename(d + "/" + name, target))
             throw Error(target + ": could not move into place");
     } catch (...) {
         remove_tree(d);
@@ -1506,10 +1521,8 @@ u64 unpacked_size(const Register &reg) {
 }
 
 bool verify(const std::string &archive, const PackOpts &o) {
-    char tmpl[4096];
-    snprintf(tmpl, sizeof tmpl, "%s/nvz-test-XXXXXX", temp_dir().c_str());
-    if (!mkdtemp(tmpl)) throw Error("could not create scratch space");
-    std::string d = tmpl;
+    const std::string d = os::make_temp_dir(temp_dir() + "/nvz-test-");
+    if (d.empty()) throw Error("could not create scratch space");
     bool ok = true;
     try {
         PackOpts po = o; po.quiet = true; po.sum_whole = true;

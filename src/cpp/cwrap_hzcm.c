@@ -7,6 +7,9 @@
  * else in the file is static, so nothing collides with the nvjpg wrapper
  * next door — they are separate translation units.
  */
+#ifdef _WIN32
+#define HZCM_STREAMS_ONLY      /* the gzip-style CLI is POSIX; see hzcm.c */
+#endif
 #define main hzcm_main_unused
 #include "../hzcm.c"
 #undef main

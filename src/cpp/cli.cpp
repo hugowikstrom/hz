@@ -15,13 +15,11 @@
 //  - A tree archive is refused on standard out.
 #include "archive.hpp"
 #include "tree.hpp"
+#include "os.hpp"
 #include <cerrno>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <dirent.h>
 #include <algorithm>
 #include <ctime>
 
@@ -135,18 +133,10 @@ int apply(Flags &o, char shortc, const char *value) {
     return 0;
 }
 
-bool is_dir(const std::string &p) {
-    struct stat st;
-    return lstat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
-bool is_link(const std::string &p) {
-    struct stat st;
-    return lstat(p.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
-}
-bool exists(const std::string &p) {
-    struct stat st;
-    return lstat(p.c_str(), &st) == 0;
-}
+bool is_dir(const std::string &p) { return os::stat(p).type == os::Type::Dir; }
+bool is_link(const std::string &p) { return os::stat(p).type == os::Type::Link; }
+bool exists(const std::string &p) { return (bool)os::stat(p); }
+bool is_file(const std::string &p, bool follow) { return os::stat(p, follow).type == os::Type::File; }
 bool ends_with(const std::string &s, const std::string &suffix) {
     return s.size() >= suffix.size() &&
            s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -160,7 +150,7 @@ bool archive_suffix(const Flags &o, const std::string &s) {
 
 bool may_write(const Flags &o, const std::string &target, int *status) {
     if (o.f || !exists(target)) return true;
-    if (isatty(0) && isatty(2)) {
+    if (os::is_tty(0) && os::is_tty(2)) {
         fprintf(stderr, "hz: %s already exists; overwrite (y/n)? ", target.c_str());
         char line[16] = {0};
         if (fgets(line, sizeof line, stdin) && (line[0] == 'y' || line[0] == 'j')) return true;
@@ -202,14 +192,8 @@ void expand(const Flags &o, const std::vector<std::string> &files,
             std::vector<std::string> queue = {f};
             while (!queue.empty()) {
                 std::string dir = queue.front(); queue.erase(queue.begin());
-                DIR *d = opendir(dir.c_str());
-                if (!d) continue;
                 std::vector<std::string> names;
-                for (struct dirent *e; (e = readdir(d)); ) {
-                    if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
-                        names.push_back(e->d_name);
-                }
-                closedir(d);
+                if (!os::list_dir(dir, &names)) continue;
                 std::sort(names.begin(), names.end());
                 for (const std::string &nm : names) {
                     std::string s = dir + "/" + nm;
@@ -230,22 +214,19 @@ u64 tree_size(const std::string &root) {
     std::vector<std::string> queue = {root};
     while (!queue.empty()) {
         std::string dir = queue.front(); queue.erase(queue.begin());
-        DIR *d = opendir(dir.c_str());
-        if (!d) continue;
-        for (struct dirent *e; (e = readdir(d)); ) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            std::string s = dir + "/" + e->d_name;
-            struct stat st;
-            if (lstat(s.c_str(), &st) != 0) continue;
-            if (S_ISDIR(st.st_mode)) queue.push_back(s);
-            else if (S_ISREG(st.st_mode)) tot += (u64)st.st_size;
+        std::vector<std::string> names;
+        if (!os::list_dir(dir, &names)) continue;
+        for (const std::string &nm : names) {
+            const std::string s = dir + "/" + nm;
+            const os::Stat st = os::stat(s);
+            if (st.type == os::Type::Dir) queue.push_back(s);
+            else if (st.type == os::Type::File) tot += st.size;
         }
-        closedir(d);
     }
     return tot;
 }
 
-std::string scratch_template() { return temp_dir() + "/hz-out-XXXXXX"; }
+std::string scratch_dir() { return os::make_temp_dir(temp_dir() + "/hz-out-"); }
 
 // --- pack -------------------------------------------------------------------
 int pack_operand(const Flags &o, const std::string &p) {
@@ -253,22 +234,20 @@ int pack_operand(const Flags &o, const std::string &p) {
     std::string source = p;
     if (is_link(p)) {
         if (!o.f) return warn(o, p + " is a symlink -- skipped");
-        char real[4096];
-        if (!realpath(p.c_str(), real)) return err(p + ": the link points nowhere");
-        source = real;
+        source = os::real_path(p);
+        if (source.empty()) return err(p + ": the link points nowhere");
     }
     if (is_dir(source)) {
         // One archive of the whole tree; the source tree is kept.
         u64 raw = o.v ? tree_size(source) : 0;
         if (o.c) {
-            std::string tmpl_s = scratch_template();
-            std::vector<char> tmpl(tmpl_s.begin(), tmpl_s.end()); tmpl.push_back(0);
-            if (!mkdtemp(tmpl.data())) return err("could not create scratch space");
-            std::string ark = std::string(tmpl.data()) + "/out.nv";
+            const std::string tmp = scratch_dir();
+            if (tmp.empty()) return err("could not create scratch space");
+            std::string ark = tmp + "/out.nv";
             int status = 0;
             try { pack(source, ark, o.opts); ratio_line(o, p, raw, file_size(ark), "standard out", false); to_stdout(ark); }
             catch (const std::exception &e) { status = err(e.what()); }
-            unlink(ark.c_str()); rmdir(tmpl.data());
+            os::remove(ark); os::remove_dir(tmp);
             return status;
         }
         std::string out = p + o.suffix;
@@ -278,23 +257,22 @@ int pack_operand(const Flags &o, const std::string &p) {
         ratio_line(o, p, raw, file_size(out), out, false);
         return 0;
     }
-    struct stat st;
-    if (lstat(source.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+    const os::Stat st = os::stat(source);
+    if (st.type != os::Type::File)
         return warn(o, p + " is not a regular file -- skipped");
-    if (st.st_nlink > 1 && !(o.f || o.k || o.c))
-        return warn(o, p + strf(" has %lu other link(s) -- unchanged", (unsigned long)(st.st_nlink - 1)));
+    if (st.links > 1 && !(o.f || o.k || o.c))
+        return warn(o, p + strf(" has %lu other link(s) -- unchanged", (unsigned long)(st.links - 1)));
     if (archive_suffix(o, p) && !o.f)
         return warn(o, p + " already has an archive suffix -- unchanged");
-    u64 raw = (u64)st.st_size;
+    u64 raw = st.size;
     if (o.c) {
-        std::string tmpl_s = scratch_template();
-        std::vector<char> tmpl(tmpl_s.begin(), tmpl_s.end()); tmpl.push_back(0);
-        if (!mkdtemp(tmpl.data())) return err("could not create scratch space");
-        std::string ark = std::string(tmpl.data()) + "/out.nv";
+        const std::string tmp = scratch_dir();
+        if (tmp.empty()) return err("could not create scratch space");
+        std::string ark = tmp + "/out.nv";
         int status = 0;
         try { pack_file(source, ark, o.opts); ratio_line(o, p, raw, file_size(ark), "standard out", false); to_stdout(ark); }
         catch (const std::exception &e) { status = err(e.what()); }
-        unlink(ark.c_str()); rmdir(tmpl.data());
+        os::remove(ark); os::remove_dir(tmp);
         return status;
     }
     std::string out = p + o.suffix;
@@ -302,9 +280,8 @@ int pack_operand(const Flags &o, const std::string &p) {
     if (!may_write(o, out, &status)) return status;
     pack_file(source, out, o.opts);
     // The archive inherits the file's time and permissions, like gzip.
-    set_metadata(out, st.st_mode & 07777,
-                 (i64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec, false);
-    if (!o.k) unlink(p.c_str());
+    set_metadata(out, st.mode, st.mtime_ns, false);
+    if (!o.k) os::remove(p);
     ratio_line(o, p, raw, file_size(out), out, !o.k);
     return 0;
 }
@@ -312,14 +289,13 @@ int pack_operand(const Flags &o, const std::string &p) {
 // --- unpack -----------------------------------------------------------------
 int unpack_operand(const Flags &o, const std::string &p_in) {
     std::string p = p_in;
-    struct stat st;
-    if (stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (!is_file(p, true)) {
         // `hz -d file` finds file.hz, and file.nv from the nvz era.
         std::string with = p + o.suffix;
         if (exists(p)) return err(p + ": does not exist");
-        if (stat(with.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (!is_file(with, true)) {
             with = p + ".nv";
-            if (stat(with.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+            if (!is_file(with, true))
                 return err(p + ": does not exist");
         }
         p = with;
@@ -342,14 +318,13 @@ int unpack_operand(const Flags &o, const std::string &p_in) {
             target = p.substr(0, p.size() - 3);
         if (target.empty()) return warn(o, p + ": unknown suffix -- skipped");
         if (o.c) {
-            std::string tmpl_s = scratch_template();
-            std::vector<char> tmpl(tmpl_s.begin(), tmpl_s.end()); tmpl.push_back(0);
-            if (!mkdtemp(tmpl.data())) return err("could not create scratch space");
-            std::string tmp = std::string(tmpl.data()) + "/f";
+            const std::string dir = scratch_dir();
+            if (dir.empty()) return err("could not create scratch space");
+            std::string tmp = dir + "/f";
             int status = 0;
             try { unpack_file(p, tmp, o.opts); to_stdout(tmp); }
             catch (const std::exception &e) { status = err(e.what()); }
-            unlink(tmp.c_str()); rmdir(tmpl.data());
+            os::remove(tmp); os::remove_dir(dir);
             return status;
         }
         int status = 0;
@@ -357,7 +332,7 @@ int unpack_operand(const Flags &o, const std::string &p_in) {
         u64 c = file_size(p);
         unpack_file(p, target, o.opts);
         ratio_line(o, p, unpacked_size(reg), c, target, !o.k);
-        if (!o.k) unlink(p.c_str());
+        if (!o.k) os::remove(p);
         return 0;
     }
     // A tree archive is not a byte stream and is refused on standard out
@@ -377,7 +352,7 @@ int unpack_operand(const Flags &o, const std::string &p_in) {
     PackOpts po = o.opts; po.quiet = (o.v < 2);
     unpack(p, parent, po);
     ratio_line(o, p, unpacked_size(reg), c, root, !o.k);
-    if (!o.k) unlink(p.c_str());
+    if (!o.k) os::remove(p);
     return 0;
 }
 
@@ -405,23 +380,21 @@ int test_operand(const Flags &o, const std::string &p) {
     try { ok = verify(p, o.opts); }
     catch (const std::exception &e) { return err(p + ": the test could not run (" + std::string(e.what()) + ")"); }
     if (!ok) return err(p + ": THE TEST FAILED");
-    if (o.v || isatty(1)) printf("%s:\tOK\n", p.c_str());
+    if (o.v || os::is_tty(1)) printf("%s:\tOK\n", p.c_str());
     return 0;
 }
 
 // --- standard in -> standard out ---------------------------------------------
 int stream(const Flags &o) {
-    if (!o.d && !o.t && !o.l && isatty(1) && !o.f)
+    if (!o.d && !o.t && !o.l && os::is_tty(1) && !o.f)
         return err("compressed data is not written to a terminal. "
                    "Use -f if you mean it, or give a file.");
-    std::string tmpl_s = temp_dir() + "/hz-stream-XXXXXX";
-    std::vector<char> tmpl(tmpl_s.begin(), tmpl_s.end()); tmpl.push_back(0);
-    if (!mkdtemp(tmpl.data())) return err("could not create scratch space");
-    std::string d = tmpl.data();
+    const std::string d = os::make_temp_dir(temp_dir() + "/hz-stream-");
+    if (d.empty()) return err("could not create scratch space");
     std::string inner = d + "/in";
     {
-        FILE *u = fopen(inner.c_str(), "wb");
-        if (!u) { rmdir(d.c_str()); return err("could not write to the scratch space"); }
+        FILE *u = os::open(inner, "wb");
+        if (!u) { os::remove_dir(d); return err("could not write to the scratch space"); }
         u8 buf[1 << 16];
         size_t r;
         while ((r = fread(buf, 1, sizeof buf, stdin)) > 0) write_checked(u, buf, r, inner);
@@ -444,18 +417,18 @@ int stream(const Flags &o) {
                 std::string out = d + "/out";
                 unpack_file(inner, out, o.opts);
                 to_stdout(out);
-                unlink(out.c_str());
+                os::remove(out);
             }
         } else {
             std::string ark = d + "/out.nv";
             pack_file(inner, ark, o.opts, "standard-in");
             to_stdout(ark);
-            unlink(ark.c_str());
+            os::remove(ark);
         }
     } catch (const std::exception &e) {
         status = err(e.what());
     }
-    unlink(inner.c_str());
+    os::remove(inner);
     remove_tree(d);
     return status;
 }
@@ -512,9 +485,8 @@ void tar_names(const Register &reg, bool details, FILE *to, std::vector<std::str
             char mode[11] = "----------", when[32] = "";
             mode[0] = e.kind == Kind::Dir ? 'd' : e.kind == Kind::Link ? 'l' : '-';
             for (int b = 0; b < 9; b++) if (e.mode & (0400u >> b)) mode[1 + b] = "rwx"[b % 3];
-            time_t t = (time_t)(e.mtime_ns / 1000000000);
             struct tm tm;
-            if (localtime_r(&t, &tm)) strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm);
+            if (os::local_time(e.mtime_ns / 1000000000, &tm)) strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm);
             const u64 size = e.kind == Kind::File && e.obj >= 0 && (size_t)e.obj < reg.objects.size()
                            ? reg.objects[(size_t)e.obj].size : 0;
             fprintf(to, "%s %12llu %s ", mode, (unsigned long long)size, when);
@@ -529,10 +501,8 @@ void tar_names(const Register &reg, bool details, FILE *to, std::vector<std::str
 struct Scratch {
     std::string dir;
     Scratch() {
-        std::string t = scratch_template();
-        std::vector<char> b(t.begin(), t.end()); b.push_back(0);
-        if (!mkdtemp(b.data())) throw Error("could not create scratch space");
-        dir = b.data();
+        dir = scratch_dir();
+        if (dir.empty()) throw Error("could not create scratch space");
     }
     ~Scratch() {
         remove_tree(dir);
@@ -612,13 +582,13 @@ int main_tar(int argc, char **argv) {
     try {
         if (op == 'c') {
             if (operands.empty()) return err("nothing to pack: hz cf ARCHIVE DIR...");
-            if (piped && isatty(1))
+            if (piped && os::is_tty(1))
                 return err("an archive is not written to a terminal. Name it with f, or pipe it on.");
             // -C is where the operand is looked for, as in tar; the archive
             // is named from where hz was started.
-            char here[4096];
-            if (!piped && archive[0] != '/' && getcwd(here, sizeof here)) archive = std::string(here) + "/" + archive;
-            if (!into.empty() && chdir(into.c_str()) != 0) return err(into + ": cannot go there");
+            const std::string here = os::cwd();
+            if (!piped && !os::is_absolute(archive) && !here.empty()) archive = here + "/" + archive;
+            if (!into.empty() && !os::chdir(into)) return err(into + ": cannot go there");
             Scratch scratch;
             const std::string out = piped ? scratch.dir + "/out.hz" : archive;
             std::string source = operands[0];
@@ -627,21 +597,19 @@ int main_tar(int argc, char **argv) {
                 if (!exists(source)) return err(source + ": does not exist");
                 if (is_dir(source)) pack(source, out, po); else pack_file(source, out, po);
             } else {
-                // Several members: a scratch root of links to them, followed
-                // by the scan, and named "." so that they unpack side by side.
-                const std::string root = scratch.dir + "/members";
-                if (mkdir(root.c_str(), 0700) != 0) return err("could not create scratch space");
+                // Several members: the root is the list of them, and it is
+                // named "." so that they unpack side by side.
                 for (std::string m : operands) {
                     while (m.size() > 1 && m.back() == '/') m.pop_back();
-                    char real[4096];
-                    if (!realpath(m.c_str(), real)) return err(m + ": does not exist");
+                    const std::string real = os::real_path(m);
+                    if (real.empty()) return err(m + ": does not exist");
                     const std::string name = m.substr(m.find_last_of('/') + 1);
                     if (name.empty() || name == "." || name == "..") return err(m + ": name the directory itself");
-                    if (symlink(real, (root + "/" + name).c_str()) != 0)
+                    if (!po.top.emplace(name, real).second)
                         return err(name + ": named twice - members of one archive need different names");
                 }
-                po.follow_top = true; po.root_name = ".";
-                pack(root, out, po);
+                po.root_name = ".";
+                pack(scratch.dir, out, po);
             }
             if (verbose) tar_names(read_register(out), verbose > 1, piped ? stderr : stdout);
             if (piped) to_stdout(out);
@@ -650,7 +618,7 @@ int main_tar(int argc, char **argv) {
         Scratch scratch;
         if (piped) {                            // spool standard in
             archive = scratch.dir + "/in.hz";
-            FILE *u = fopen(archive.c_str(), "wb");
+            FILE *u = os::open(archive, "wb");
             if (!u) return err("could not write to the scratch space");
             u8 buf[1 << 16];
             size_t r;
@@ -664,7 +632,7 @@ int main_tar(int argc, char **argv) {
             // order.  They are unpacked to scratch space first - what
             // leaves has then been checked against the register.
             const std::string out = scratch.dir + "/out";
-            if (mkdir(out.c_str(), 0700) != 0) return err("could not create scratch space");
+            if (!os::make_dir(out, 0700)) return err("could not create scratch space");
             PackOpts pick = po; pick.strip = 0;
             if (reg.flat) {
                 for (const std::string &m : operands)
@@ -677,8 +645,7 @@ int main_tar(int argc, char **argv) {
             for (const Entry &e : reg.entries) {
                 if (e.kind != Kind::File) continue;
                 const std::string at = out + "/" + (reg.flat || reg.root == "." ? e.path : reg.root + "/" + e.path);
-                struct stat st;
-                if (lstat(at.c_str(), &st) == 0 && S_ISREG(st.st_mode)) to_stdout(at);
+                if (is_file(at, false)) to_stdout(at);
             }
             return 0;
         }

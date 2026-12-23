@@ -1061,6 +1061,63 @@ symlinks; those are skipped with a warning and exit status 2.
 
 ---
 
+## Windows: hz.exe
+
+The same C++ program, built for 64-bit Windows: one `hz.exe`, statically
+linked, with zstd, liblzma and zlib inside. It is cross-compiled on Linux
+with [zig](https://ziglang.org) as the compiler - no Windows machine and
+no SDK:
+
+```bash
+packaging/windows/build-deps.sh       # once: zlib 1.3.1, zstd 1.5.7, xz 5.8.5
+make windows                          # -> dist/hz-windows-x64/hz.exe
+bash tests/windows.sh                 # runs it under Wine against the Linux hz
+```
+
+`build-deps.sh` fetches the three release tags from their own
+repositories into `~/.cache/hz-opt/win/deps` (or the directory it is
+given, which `make windows WINDEPS=DIR` then takes) and compiles their C
+files directly; nothing of theirs is run. zlib is held at the version the
+Linux distributions ship, because the PNG transform is a recipe for
+zlib's deflate and an image packed on one system must be rebuilt on the
+other.
+
+Archives are the same bytes in the same format: what one system packs
+the other unpacks, in every mode, and the three command lines are the
+ones above. All that knows which system it is on is `src/cpp/os.hpp` and
+its two implementations. What is different on Windows:
+
+- **Paths.** `\` in an argument is read as `/`. Inside an archive names
+  are UTF-8 with `/`, as everywhere; Windows is spoken to in UTF-16, so
+  names outside the code page survive, and paths longer than 260
+  characters work.
+- **Names an archive may not have.** Beyond what Linux refuses, an unpack
+  on Windows refuses a name with `\` or `:` in it, one ending in a dot or
+  a space, a device (`CON`, `NUL`, `COM1` ..., with or without an
+  extension), two names that differ only in case, and - where the archive
+  creates links - anything that could be a short name (`LONGNA~1`). Each
+  is a way to write outside the target that only Windows has.
+  `HZ_WIN_NAMES=1 hz -t archive.hz` applies the same rules on Linux, to
+  check an archive before sending it to someone on Windows.
+- **Permissions** are not kept: directories are packed as 755 and files
+  as 644, and unpacking sets none. Times are kept, to 100 ns.
+- **Symbolic links** in a tree are packed as links. Unpacking creates
+  them where the account may (administrator, or developer mode);
+  otherwise they are left out and counted in a warning - never replaced
+  by a copy of what they point at. Junctions are not followed and not
+  stored.
+- **Not built:** the GPU mode (`--mode gpu`, codec hzlz) and the
+  standalone `hzcm` and `hzjpg` programs; both codecs are inside `hz.exe`,
+  which starts itself as its workers the way the Linux binary does.
+
+What has been tested is `hz.exe` under Wine 10 (`tests/windows.sh`, 27
+checks): both directions in all four modes, the three surfaces, pipes,
+names that are not ASCII, and twenty hostile archives. What Wine cannot
+show has not been tested: creating and reading links on NTFS, junctions,
+a real console, and a file system that itself folds case.
+
+---
+
 ## How it is built
 
 **One C++17 binary** (`src/cpp/`, ~430 kB): hzcm and hzjpg are linked in
@@ -1076,6 +1133,8 @@ src/cpp/codec.cpp      zstd/xz/DaVinci/hzcm/hzlz + the probe
 src/cpp/transform.cpp  PNG recipes and the JPEG worker calls
 src/cpp/tree.cpp       classification and the tree walk
 src/cpp/worker.cpp     fork/exec workers (the three traps are commented)
+src/cpp/os.hpp         what hz asks of the system: os_posix.cpp, os_win.cpp
+src/cpp/names.cpp      the names Windows may not be handed on unpack
 src/hzcm.c             the first context mixer (also a standalone binary)
 src/davinci/           DaVinci, vendored from its own repository
 src/argus/             Argus, vendored from its own repository
@@ -1164,11 +1223,12 @@ against zstd and xz:
 
 ```bash
 make test                             # roundtrip on corpus/kod + every JPEG
-bash tests/test-all.sh                # 130 checks: symlinks, åäö, newlines
+bash tests/test-all.sh                # 131 checks: symlinks, åäö, newlines
                                       #   in names, 1985/2031 timestamps, modes
 python3 tests/random-trees.py 400     # randomized trees, full roundtrip,
                                       #   failures print their seed
 bash tests/flaws.sh                   # the three review flaws as regressions
+bash tests/windows.sh                 # hz.exe under Wine against the Linux hz
 bash experiment/kernel-test.sh        # the Linux kernel from kernel.org,
                                       #   md5 manifests before and after
 bash experiment/corpora.sh            # zlib-ng/corpora: eight third-party

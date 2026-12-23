@@ -4,6 +4,7 @@
 
 #include "codec.hpp"
 #include "worker.hpp"
+#include "os.hpp"
 #include <condition_variable>
 #include <future>
 #include <thread>
@@ -173,16 +174,7 @@ struct Hold {                             // a gate opens even on an exception
     ~Hold() { g.release(n); }
 };
 
-u64 free_memory() {
-    FILE *f = fopen("/proc/meminfo", "r");
-    if (!f) return 2ull << 30;
-    char line[256];
-    u64 kb = 0;
-    while (fgets(line, sizeof line, f))
-        if (sscanf(line, "MemAvailable: %lu kB", &kb) == 1) break;
-    fclose(f);
-    return kb ? kb * 1024 : (2ull << 30);
-}
+u64 free_memory() { return os::free_memory(); }
 
 // Budget all of free memory, not half: compression memory is transient, and
 // half the budget made the PNG corpus compress two blocks at a time instead

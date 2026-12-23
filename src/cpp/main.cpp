@@ -27,12 +27,10 @@
 // exist for machines and are left out of the help text.
 #include "archive.hpp"
 #include "tree.hpp"
-#include <csignal>
+#include "os.hpp"
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
-#include <sys/stat.h>
-#include <unistd.h>
 
 extern "C" {
 int hzcm_pack(void);
@@ -85,15 +83,13 @@ void help() {
 
 int roundtrip_test(const std::string &dir, const hz::PackOpts &o) {
     // Packs to a scratch file, unpacks next to it, compares via hashes.
-    std::string tmpl_s = hz::temp_dir() + "/nvz-roundtrip-XXXXXX";
-    std::vector<char> tmpl(tmpl_s.begin(), tmpl_s.end()); tmpl.push_back(0);
-    if (!mkdtemp(tmpl.data())) { fprintf(stderr, "hz: could not create scratch space\n"); return 1; }
-    std::string d = tmpl.data();
+    std::string d = hz::os::make_temp_dir(hz::temp_dir() + "/nvz-roundtrip-");
+    if (d.empty()) { fprintf(stderr, "hz: could not create scratch space\n"); return 1; }
     std::string ark = d + "/test.nv", up = d + "/up";
     int failed = 0;
     try {
         hz::pack(dir, ark, o);
-        mkdir(up.c_str(), 0700);
+        hz::os::make_dir(up, 0700);
         hz::unpack(ark, up, o);
         // The unpack itself does the comparison: every file is checked
         // against its blake2b in the register before it is accepted, so
@@ -115,14 +111,7 @@ bool is_sub(const char *a, const char *en, const char *sv) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    // SIGXFSZ is ignored on purpose. The signal arrives when a write
-    // exceeds RLIMIT_FSIZE, and the default action kills the process —
-    // gzip dies that way with status 153: no cleanup runs and a truncated
-    // archive that looks valid stays behind. Ignored, the write gets
-    // EFBIG, write_checked catches it, the half archive is removed and the
-    // exit status is 1, nvz's convention for errors. A deliberate
-    // deviation from gzip, the only one on the error path.
-    signal(SIGXFSZ, SIG_IGN);
+    hz::os::init(&argc, &argv);
     if (argc < 2) return hz::main_gzip(argc, argv);
     std::string cmd = argv[1];
 
