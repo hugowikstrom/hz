@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """One table over every corpus and model: share of the original, pack, unpack.
 
-Reads results/<corpus>.json and results/models.json and prints, for each
-of gzip -6, zstd -19 --long, xz -9e and hz fast, normal and smal, a cell
-of three figures: archive bytes as a percentage of the input, seconds to
-pack, seconds to unpack.  Nothing is measured here.
+Reads results/<corpus>.json and results/models.json.  zstd -19 --long is
+the reference: its cell is archive bytes as a percentage of the input,
+seconds to pack and seconds to unpack.  Every other cell (gzip -6,
+xz -9e, hz fast, normal and smal) is how many percent smaller than
+zstd's the archive is, and its pack and unpack time as a percentage of
+zstd's.  The best of each of the three on a line is in bold.  Nothing is
+measured here.
 
     python3 benchmark/overview.py          English, for the README
     python3 benchmark/overview.py --sv     Swedish decimal commas
@@ -24,42 +27,52 @@ COLUMNS = [  # heading, row name in a corpus file, row name in models.json
     ("hz `smal`", "nvz liten", "hz smal"),
 ]
 MODELS = {
-    "qwen2.5-0.5b-q4_k_m.gguf": "Qwen2.5 0.5B Q4_K_M",
-    "smollm2-360m.safetensors": "SmolLM2 360M f16",
-    "qwen2.5-0.5b-bf16.safetensors": "Qwen2.5 0.5B bf16",
-    "bge-m3-FP16.gguf": "bge-m3 fp16",
-    "ggml-large-v3.bin": "Whisper large-v3 f16",
-    "Qwen3-8B-Q5_K_M.gguf": "Qwen3 8B Q5_K_M",
+    "qwen2.5-0.5b-q4_k_m.gguf": "Qwen2.5\u20110.5B\u00a0Q4",
+    "smollm2-360m.safetensors": "SmolLM2\u2011360M\u00a0f16",
+    "qwen2.5-0.5b-bf16.safetensors": "Qwen2.5\u20110.5B\u00a0bf16",
+    "bge-m3-FP16.gguf": "bge\u2011m3\u00a0f16",
+    "ggml-large-v3.bin": "Whisper\u2011v3\u00a0f16",
+    "Qwen3-8B-Q5_K_M.gguf": "Qwen3\u20118B\u00a0Q5",
 }
 
 
 def seconds(s):
-    return f"{s:.1f}" if s < 10 else f"{s:.0f}"
+    return f"{s:.2f}" if s < 1 else f"{s:.1f}" if s < 10 else f"{s:.0f}"
 
 
-def cell(row, raw):
-    return f"{100 * row['byte'] / raw:.1f}\u00a0· {seconds(row['packsek'])}\u00a0· {seconds(row['uppacksek'])}".replace(" ", "\u00a0")
+def bold(text, yes):
+    return f"**{text}**" if yes else text
+
+
+def line(name, raw, rows):
+    """rows: the six measurements in COLUMNS order; zstd, the second, is the reference."""
+    ref = rows[1]
+    least = [min(r[k] for r in rows) for k in ("byte", "packsek", "uppacksek")]
+    cells = []
+    for r in rows:
+        best = [r[k] == m for k, m in zip(("byte", "packsek", "uppacksek"), least)]
+        if r is ref:
+            parts = [f"{100 * r['byte'] / raw:.1f} %", f"{seconds(r['packsek'])} s", f"{seconds(r['uppacksek'])} s"]
+        else:
+            parts = [f"{100 * (1 - r['byte'] / ref['byte']):+.1f} %".replace("-", "−"),
+                     f"{100 * r['packsek'] / ref['packsek']:.0f} %",
+                     f"{100 * r['uppacksek'] / ref['uppacksek']:.0f} %"]
+        cells.append("\u00a0· ".join(bold(t, b) for t, b in zip(parts, best)).replace(" ", "\u00a0"))
+    return f"| {name} | " + " | ".join(cells) + " |"
 
 
 def main():
     comma = "--sv" in sys.argv
-    lines = ["| | " + " | ".join(c[0] for c in COLUMNS) + " |",
+    lines = ["| | " + " | ".join(c[0] + (" (reference)" if i == 1 else "") for i, c in enumerate(COLUMNS)) + " |",
              "|:--|" + "--:|" * len(COLUMNS)]
     for name in CORPORA:
         d = json.loads((RESULTS / f"{name}.json").read_text())
-        rows = d["matningar"]
-        best = min(rows[c[1]]["byte"] for c in COLUMNS)
-        lines.append(f"| {name} | " + " | ".join(
-            ("**%s**" if rows[c[1]]["byte"] == best else "%s") % cell(rows[c[1]], d["rabyte"])
-            for c in COLUMNS) + " |")
+        lines.append(line(name, d["rabyte"], [d["matningar"][c[1]] for c in COLUMNS]))
     for f in json.loads((RESULTS / "models.json").read_text()):
         rows = {r["packare"]: r for r in f["rader"]}
-        best = min(rows[c[2]]["byte"] for c in COLUMNS)
-        lines.append(f"| {MODELS.get(f['fil'], f['fil'])} | " + " | ".join(
-            ("**%s**" if rows[c[2]]["byte"] == best else "%s") % cell(rows[c[2]], f["rabyte"])
-            for c in COLUMNS) + " |")
+        lines.append(line(MODELS.get(f["fil"], f["fil"]), f["rabyte"], [rows[c[2]] for c in COLUMNS]))
     out = "\n".join(lines)
-    print(out.replace(".", ",").replace("2,5 0,5B", "2.5 0.5B") if comma else out)
+    print(out.replace(".", ",").replace("2,5\u20110,5B", "2.5\u20110.5B") if comma else out)
 
 
 if __name__ == "__main__":
