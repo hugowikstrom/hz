@@ -305,33 +305,38 @@ One block through each encoder, eight threads, a covering dictionary:
 
 ## 5. Every corpus and model in one table
 
-`zstd -19 --long` is the reference. Its own column is archive size in %
-of the input · seconds to pack · seconds to unpack. Every other cell is
-**how many % smaller than zstd's the archive is · pack time in % of
-zstd's · unpack time in % of zstd's**, so a plus sign in front and a
-figure under 100 behind are both wins. The smallest archive, the
-quickest pack and the quickest unpack on each line are in bold
-(`python3 benchmark/overview.py`, from `results/`). hz packs the nine
-corpora as trees and the other three get them through `tar`; the six
-model files are packed one at a time.
+`zstd -19 --long` is the reference, the black rule in the figure; a
+mark to the left of it is a smaller archive, a quicker pack or a quicker
+unpack.
+
+![xz and hz against zstd -19: archive size, pack time and unpack time for nine corpora and six model files](img/against-zstd.png)
+
+The same in figures. zstd's own column is archive size in % of the
+input · seconds to pack · seconds to unpack. Every other cell is
+**archive size against zstd's, − for smaller and + for larger · pack
+time in % of zstd's · unpack time in % of zstd's**. The smallest
+archive, the quickest pack and the quickest unpack on each line are in
+bold (`python3 benchmark/overview.py`, from `results/`). hz packs the
+nine corpora as trees and the other three get them through `tar`; the
+six model files are packed one at a time.
 
 | | gzip −6 | zstd −19 (reference) | xz −9e | hz `fast` | hz `normal` | hz `smal` |
 |:--|--:|--:|--:|--:|--:|--:|
-| kod | −55.2 % · 8 % · 179 % | 14.5 % · 32 s · **0.19 s** | +3.6 % · 148 % · 332 % | −33.2 % · **4 %** · 668 % | +3.0 % · 25 % · 2805 % | **+25.0 %** · 158 % · 25021 % |
-| enwik8 | −38.4 % · 12 % · 262 % | 26.4 % · 61 s · **0.26 s** | +5.9 % · 194 % · 527 % | −34.3 % · **2 %** · 358 % | +5.1 % · 18 % · 635 % | **+18.5 %** · 171 % · 21258 % |
-| silesia | −29.7 % · 19 % · 252 % | 24.8 % · 62 s · **0.46 s** | +8.0 % · 248 % · 587 % | −25.9 % · **1 %** · 137 % | +7.5 % · 21 % · 539 % | **+23.8 %** · 162 % · 21211 % |
-| logg | −96.0 % · 7 % · 214 % | 4.9 % · 212 s · **0.95 s** | +19.5 % · 623 % · 194 % | −77.4 % · **4 %** · 717 % | +18.0 % · 57 % · 769 % | **+68.4 %** · 310 % · 68239 % |
-| png | −58.2 % · 53 % · 425 % | 59.0 % · 38 s · **0.59 s** | −6.1 % · 300 % · 808 % | −10.4 % · **5 %** · 212 % | +13.1 % · 321 % · 1807 % | **+16.4 %** · 703 % · 1785 % |
-| gif | −267.9 % · 81 % · 400 % | **27.1 %** · 0.74 s · **0.02 s** | −0.1 % · 350 % · 200 % | −0.0 % · **8 %** · 300 % | −0.0 % · 92 % · 800 % | −0.0 % · 93 % · 150 % |
-| foto | −0.5 % · 12 % · 350 % | 99.1 % · 9.5 s · **0.04 s** | −0.4 % · 128 % · 2325 % | −0.7 % · **1 %** · 325 % | +10.2 % · 32 % · 2500 % | **+10.3 %** · 43 % · 4475 % |
-| film | −1.1 % · 42 % · 461 % | **97.1 %** · 54 s · **0.38 s** | −1.0 % · 276 % · 1403 % | −2.0 % · **5 %** · 421 % | −0.0 % · 106 % · 292 % | −0.0 % · 124 % · 787 % |
-| arkiv | −9.2 % · 60 % · 390 % | 90.2 % · 95 s · **1.5 s** | +0.7 % · 274 % · 540 % | −5.3 % · **8 %** · 407 % | +3.4 % · 112 % · 3378 % | **+3.4 %** · 1256 % · 3264 % |
-| Qwen2.5‑0.5B Q4 | −0.1 % · 42 % · 640 % | 97.0 % · 53 s · **0.50 s** | −0.2 % · 299 % · 1320 % | +2.8 % · **12 %** · 140 % | **+5.8 %** · 28 % · 140 % | **+5.8 %** · 30 % · 180 % |
-| SmolLM2‑360M f16 | −4.1 % · 127 % · 220 % | 76.1 % · 91 s · 3.0 s | +7.6 % · 332 % · 367 % | **+13.4 %** · 4 % · 47 % | **+13.4 %** · **3 %** · **30 %** | **+13.4 %** · **3 %** · 37 % |
-| Qwen2.5‑0.5B bf16 | −4.6 % · 118 % · 246 % | 75.7 % · 133 s · 3.7 s | +7.4 % · 262 % · 308 % | **+12.9 %** · 5 % · 35 % | **+12.9 %** · **3 %** · **30 %** | **+12.9 %** · **3 %** · 32 % |
-| bge‑m3 f16 | −0.5 % · 78 % · 318 % | 90.0 % · 99 s · 2.8 s | +2.7 % · 273 % · 436 % | **+9.3 %** · 11 % · **43 %** | **+9.3 %** · **7 %** · 46 % | **+9.3 %** · 8 % · 54 % |
-| Whisper‑v3 f16 | −0.6 % · 87 % · 356 % | 91.5 % · 209 s · 6.6 s | +3.2 % · 255 % · 218 % | **+8.7 %** · **7 %** · 52 % | **+8.7 %** · 14 % · 48 % | **+8.7 %** · 8 % · **38 %** |
-| Qwen3‑8B Q5 | −0.5 % · 68 % · 298 % | 99.2 % · 350 s · 5.9 s | +0.1 % · 265 % · 153 % | +1.7 % · **9 %** · 105 % | **+4.2 %** · 12 % · **76 %** | +4.2 % · 12 % · 81 % |
+| kod | +55.2 % · 8 % · 179 % | 14.5 % · 32 s · **0.19 s** | −3.6 % · 148 % · 332 % | +33.2 % · **4 %** · 668 % | −3.0 % · 25 % · 2805 % | **−25.0 %** · 158 % · 25021 % |
+| enwik8 | +38.4 % · 12 % · 262 % | 26.4 % · 61 s · **0.26 s** | −5.9 % · 194 % · 527 % | +34.3 % · **2 %** · 358 % | −5.1 % · 18 % · 635 % | **−18.5 %** · 171 % · 21258 % |
+| silesia | +29.7 % · 19 % · 252 % | 24.8 % · 62 s · **0.46 s** | −8.0 % · 248 % · 587 % | +25.9 % · **1 %** · 137 % | −7.5 % · 21 % · 539 % | **−23.8 %** · 162 % · 21211 % |
+| logg | +96.0 % · 7 % · 214 % | 4.9 % · 212 s · **0.95 s** | −19.5 % · 623 % · 194 % | +77.4 % · **4 %** · 717 % | −18.0 % · 57 % · 769 % | **−68.4 %** · 310 % · 68239 % |
+| png | +58.2 % · 53 % · 425 % | 59.0 % · 38 s · **0.59 s** | +6.1 % · 300 % · 808 % | +10.4 % · **5 %** · 212 % | −13.1 % · 321 % · 1807 % | **−16.4 %** · 703 % · 1785 % |
+| gif | +267.9 % · 81 % · 400 % | **27.1 %** · 0.74 s · **0.02 s** | +0.1 % · 350 % · 200 % | +0.0 % · **8 %** · 300 % | +0.0 % · 92 % · 800 % | +0.0 % · 93 % · 150 % |
+| foto | +0.5 % · 12 % · 350 % | 99.1 % · 9.5 s · **0.04 s** | +0.4 % · 128 % · 2325 % | +0.7 % · **1 %** · 325 % | −10.2 % · 32 % · 2500 % | **−10.3 %** · 43 % · 4475 % |
+| film | +1.1 % · 42 % · 461 % | **97.1 %** · 54 s · **0.38 s** | +1.0 % · 276 % · 1403 % | +2.0 % · **5 %** · 421 % | +0.0 % · 106 % · 292 % | +0.0 % · 124 % · 787 % |
+| arkiv | +9.2 % · 60 % · 390 % | 90.2 % · 95 s · **1.5 s** | −0.7 % · 274 % · 540 % | +5.3 % · **8 %** · 407 % | −3.4 % · 112 % · 3378 % | **−3.4 %** · 1256 % · 3264 % |
+| Qwen2.5‑0.5B Q4 | +0.1 % · 42 % · 640 % | 97.0 % · 53 s · **0.50 s** | +0.2 % · 299 % · 1320 % | −2.8 % · **12 %** · 140 % | **−5.8 %** · 28 % · 140 % | **−5.8 %** · 30 % · 180 % |
+| SmolLM2‑360M f16 | +4.1 % · 127 % · 220 % | 76.1 % · 91 s · 3.0 s | −7.6 % · 332 % · 367 % | **−13.4 %** · 4 % · 47 % | **−13.4 %** · **3 %** · **30 %** | **−13.4 %** · **3 %** · 37 % |
+| Qwen2.5‑0.5B bf16 | +4.6 % · 118 % · 246 % | 75.7 % · 133 s · 3.7 s | −7.4 % · 262 % · 308 % | **−12.9 %** · 5 % · 35 % | **−12.9 %** · **3 %** · **30 %** | **−12.9 %** · **3 %** · 32 % |
+| bge‑m3 f16 | +0.5 % · 78 % · 318 % | 90.0 % · 99 s · 2.8 s | −2.7 % · 273 % · 436 % | **−9.3 %** · 11 % · **43 %** | **−9.3 %** · **7 %** · 46 % | **−9.3 %** · 8 % · 54 % |
+| Whisper‑v3 f16 | +0.6 % · 87 % · 356 % | 91.5 % · 209 s · 6.6 s | −3.2 % · 255 % · 218 % | **−8.7 %** · **7 %** · 52 % | **−8.7 %** · 14 % · 48 % | **−8.7 %** · 8 % · **38 %** |
+| Qwen3‑8B Q5 | +0.5 % · 68 % · 298 % | 99.2 % · 350 s · 5.9 s | −0.1 % · 265 % · 153 % | −1.7 % · **9 %** · 105 % | **−4.2 %** · 12 % · **76 %** | −4.2 % · 12 % · 81 % |
 
 All on the same machine, 24 threads. `normal` is measured with 2.4.0 on
 every line, `fast` and `smal` with 2.4.0 on the models, and `smal` also
@@ -340,13 +345,13 @@ measurements and have not been run again. The reading: zstd unpacks
 quickest on every corpus, and nothing here comes near it; hz `fast`
 packs quickest on all nine. `normal` is 3 to 18 % under zstd on text,
 code, logs and PNG for a fifth to three fifths of its pack time, PNG
-and the archives excepted, and pays with an unpack five to thirty times as
-long. `smal` is 16 to 68 % under it where a context mixer gets to work,
-and unpacks as slowly as it packs. On model files the order turns: hz
-is 4 to 13 % smaller, packs in a thirtieth to a quarter of zstd's time
-and, on the unquantised ones, unpacks in a third to a half of it. Where
-zstd unpacks in hundredths of a second (gif, foto) the unpack
-percentages are ratios of very small numbers.
+excepted, and pays with an unpack five to thirty times as long. `smal`
+is 16 to 68 % under it where a context mixer gets to work, and unpacks
+as slowly as it packs. On model files the order turns: hz is 4 to 13 %
+smaller, packs in a thirtieth to a quarter of zstd's time and, on the
+unquantised ones, unpacks in a third to a half of it. Where zstd unpacks
+in hundredths of a second (gif, foto) the unpack percentages are ratios
+of very small numbers.
 
 ## 6. Language models: fast, normal and smal against gzip, zstd and xz
 
