@@ -182,6 +182,21 @@
     "SwapFree": 14449,
     "loadavg": 3.32
    }
+  },
+  "7z -mx=9": {
+   "packare": "7z -mx=9",
+   "byte": 261106589,
+   "packsek": 31.29,
+   "uppacksek": 6.27,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 9471,
+    "MemAvailable": 16111,
+    "SwapTotal": 40959,
+    "SwapFree": 18310,
+    "loadavg": 2.2
+   }
   }
  },
  "corpus": "png"

@@ -28,6 +28,7 @@ PACKERS = {
  'tar.zst -19 --long': ("tar -C {cd} -cf - {cn} | zstd -19 -T0 --long=27 -q -o {a}", "zstd -dq --long=27 -c {a} | tar -C {u} -xf -"),
  'tar.zst -22 --ultra':("tar -C {cd} -cf - {cn} | zstd -22 --ultra -T0 --long=31 -q -o {a}", "zstd -dq --long=31 -c {a} | tar -C {u} -xf -"),
  'tar.xz -9e':         ("tar -C {cd} -cf - {cn} | xz -9e -T0 -c > {a}", "xz -dc -T0 {a} | tar -C {u} -xf -"),
+ '7z -mx=9':           ("7z a -t7z -mx=9 -bso0 -bsp0 {a} {c}", "7z x -bso0 -bsp0 -o{u} {a}"),
  'nvz snabb':       ("{nv} packa {c} {a} -q --läge snabb", "{nv} packa-upp {a} {u} -q"),
  'nvz normal':      ("{nv} packa {c} {a} -q --läge normal", "{nv} packa-upp {a} {u} -q"),
  'nvz liten':       ("{nv} packa {c} {a} -q --läge liten", "{nv} packa-upp {a} {u} -q"),

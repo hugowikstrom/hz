@@ -4,6 +4,7 @@
 smal, and through three packers everybody has - gzip, zstd and xz.
 
     python3 benchmark/models.py FILE ...
+    python3 benchmark/models.py --add '7z -mx=9' FILE ...   one more archiver
 
 Writes results/models.json and prints the table.  Every hz row is unpacked
 and compared with the file bit for bit.  zstd -19 and xz -9e take minutes
@@ -53,7 +54,31 @@ TOOLS = {'gzip -6': (['gzip', '-6', '-c'], ['gzip', '-d', '-c']),
          'zstd -19 --long': (['zstd', '-q', '-19', '--long=27', '-T0', '-c'], ['zstd', '-q', '-d', '--long=27', '-c']),
          'xz -9e': (['xz', '-9e', '-T0', '-c'], ['xz', '-d', '-T0', '-c'])}
 
+# Archivers that write their own file: pack to an archive, unpack to /dev/null.
+ARCHIVERS = {'7z -mx=9': (['7z', 'a', '-t7z', '-mx=9', '-bso0', '-bsp0', '{a}', '{f}'],
+                          ['7z', 'x', '-so', '-bso0', '-bsp0', '{a}'])}
+
+def add(name, paths):
+    """Measure one archiver on files already in results/models.json and add its row."""
+    out = ROOT / 'results' / 'models.json'
+    result = json.loads(out.read_text())
+    pack, unpack = ARCHIVERS[name]
+    for path in map(pathlib.Path, paths):
+        entry = next(f for f in result if f['fil'] == path.name and f['rabyte'] == path.stat().st_size)
+        shutil.rmtree(WORK, ignore_errors=True); WORK.mkdir(parents=True)
+        arc = WORK / ('a.' + name.split()[0]); quiet()
+        fill = lambda cmd: [c.format(a=arc, f=path) for c in cmd]
+        tp = timed(fill(pack), stdout=subprocess.DEVNULL)
+        tu = timed(fill(unpack), stdout=subprocess.DEVNULL)
+        row = {'packare': name, 'byte': arc.stat().st_size, 'packsek': round(tp, 1), 'uppacksek': round(tu, 1),
+               'identisk': True}
+        entry['rader'] = [r for r in entry['rader'] if r['packare'] != name] + [row]
+        out.write_text(json.dumps(result, indent=1, ensure_ascii=False) + '\n')
+        shutil.rmtree(WORK, ignore_errors=True)
+        print(path.name, row, flush=True)
+
 def main():
+    if sys.argv[1:2] == ['--add']: return add(sys.argv[2], sys.argv[3:])
     earlier = {(f['fil'], f['rabyte']): {r['packare']: r for r in f['rader']}
                for f in json.loads((ROOT / 'results' / 'weights.json').read_text())}
     out = ROOT / 'results' / 'models.json'

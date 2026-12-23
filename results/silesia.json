@@ -182,6 +182,21 @@
     "SwapFree": 16748,
     "loadavg": 3.71
    }
+  },
+  "7z -mx=9": {
+   "packare": "7z -mx=9",
+   "byte": 48688242,
+   "packsek": 78.5,
+   "uppacksek": 3.1,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 9668,
+    "MemAvailable": 16014,
+    "SwapTotal": 40959,
+    "SwapFree": 18357,
+    "loadavg": 2.1
+   }
   }
  },
  "corpus": "silesia"

@@ -58,9 +58,9 @@ running text the tool is written **hZ**; the command is `hz`.
 
 What hZ has over the other archivers, each point with the measurement
 behind it (the tables are under [Every corpus and model in one
-table](#every-corpus-and-model-in-one-table); gzip, zstd and xz were
-measured here, zip, 7-Zip and RAR were not, and what is said of them is
-what their formats do).
+table](#every-corpus-and-model-in-one-table); gzip, zstd, xz and 7-Zip
+were measured here, zip and RAR were not, and what is said of those two
+is what their formats do).
 
 **It reads the files before it packs them.** tar, zip, 7-Zip and RAR
 hand bytes to a general compressor; hZ first asks what the bytes are.
@@ -68,11 +68,12 @@ hand bytes to a general compressor; hZ first asks what the bytes are.
 * *Files that are already compressed.* A PNG is unfolded to its pixels
   and a JPEG's Huffman layer is recoded, both restored bit for bit. On
   the PNG corpus hZ is 13 to 16 % under `zstd -19` where `xz -9e` is 6 %
-  over it; on the photos it is 10 % under where gzip, zstd and xz all
-  land within 1 % of the input. No general compressor can do this,
+  over it and `7z -mx=9` 3 % under; on the photos it is 10 % under where
+  gzip, zstd, xz and 7-Zip all land within 1 % of the input. No general compressor can do this,
   whatever its level.
 * *Model weights.* A GGUF or safetensors file goes to a coder built for
-  tensors: 4 to 13 % under zstd, packed 3 to 34 times faster, and on
+  tensors: 4 to 13 % under zstd and 4 to 7 % under 7-Zip, packed 3 to
+  34 times faster than zstd, and on
   unquantised weights unpacked two to three times faster as well.
 * *Copies.* A file that occurs twice is stored once, however far apart
   the two are: 29 % of the bytes of the PNG corpus and 47 % of the GIF
@@ -92,11 +93,14 @@ codec for its text, its images and its binaries without being told.
 percent or two of `xz -9e` on text and code and packs them in 8 s
 against 48 (source code), 11 against 118 (enwik8), 13 against 154
 (Silesia) and 122 against 1 322 (logs), because the LZMA2 encoder runs
-on every core. `fast` packs 12 to 87 times faster than `zstd -19`.
+on every core. 7-Zip, with the same LZMA2, takes 23, 83, 79 and 115 s
+for the same four, and on the logs its archive is 31 % larger than
+hZ's. `fast` packs 12 to 87 times faster than `zstd -19`.
 
 **The smallest archive when time does not matter.** `smal` is 18 to
 68 % under `zstd -19` on code, text and logs, and 13 to 61 % under
-`xz -9e`. Neither xz nor zstd has a setting that reaches it; among the
+`xz -9e`, and 13 to 71 % under `7z -mx=9`. None of the three has a
+setting that reaches it; among the
 archivers above only a context mixer could.
 
 **Proven at pack time.** Every transform is run backwards before the
@@ -901,7 +905,7 @@ python3 benchmark/weights.py A.gguf B.safetensors C.bin       # whole files
 mark to the left of it is a smaller archive, a quicker pack or a quicker
 unpack.
 
-![xz and hz against zstd -19: archive size, pack time and unpack time for nine corpora and six model files](report/img/against-zstd.png)
+![xz, 7-Zip and hz against zstd -19: archive size, pack time and unpack time for nine corpora and six model files](report/img/against-zstd.png)
 
 The same in figures, three lines a corpus. zstd's own column is archive
 size in % of the input, seconds to pack and seconds to unpack. In every
@@ -909,61 +913,68 @@ other column the size line is the archive against zstd's, − for smaller
 and + for larger, and the pack and unpack lines are how many times
 faster or slower than zstd. The best on each line is in bold
 (`python3 benchmark/overview.py`, from `results/`). hz packs the nine
-corpora as trees and the other three get them through `tar`; the six
-model files are packed one at a time.
+corpora as trees, 7-Zip packs them as trees into a solid `.7z`
+(`7z a -mx=9`, 7-Zip 26.00), and gzip, zstd and xz get them through
+`tar`; the six model files are packed one at a time.
 
-| | | gzip −6 | zstd −19 (reference) | xz −9e | hz `fast` | hz `normal` | hz `smal` |
-|:--|:--|--:|--:|--:|--:|--:|--:|
-| kod | size | +55.2 % | 14.5 % | −3.6 % | +33.2 % | −3.0 % | **−25.0 %** |
-|  | pack | 12× faster | 32 s | 1.5× slower | **28× faster** | 4.1× faster | 1.6× slower |
-|  | unpack | 1.8× slower | **0.19 s** | 3.3× slower | 6.7× slower | 28× slower | 250× slower |
-| enwik8 | size | +38.4 % | 26.4 % | −5.9 % | +34.3 % | −5.1 % | **−18.5 %** |
-|  | pack | 8.1× faster | 61 s | 1.9× slower | **63× faster** | 5.6× faster | 1.7× slower |
-|  | unpack | 2.6× slower | **0.26 s** | 5.3× slower | 3.6× slower | 6.3× slower | 213× slower |
-| silesia | size | +29.7 % | 24.8 % | −8.0 % | +25.9 % | −7.5 % | **−23.8 %** |
-|  | pack | 5.2× faster | 62 s | 2.5× slower | **76× faster** | 4.7× faster | 1.6× slower |
-|  | unpack | 2.5× slower | **0.46 s** | 5.9× slower | 1.4× slower | 5.4× slower | 212× slower |
-| logg | size | +96.0 % | 4.9 % | −19.5 % | +77.4 % | −18.0 % | **−68.4 %** |
-|  | pack | 14× faster | 212 s | 6.2× slower | **27× faster** | 1.7× faster | 3.1× slower |
-|  | unpack | 2.1× slower | **0.95 s** | 1.9× slower | 7.2× slower | 7.7× slower | 682× slower |
-| png | size | +58.2 % | 59.0 % | +6.1 % | +10.4 % | −13.1 % | **−16.4 %** |
-|  | pack | 1.9× faster | 38 s | 3.0× slower | **19× faster** | 3.2× slower | 7.0× slower |
-|  | unpack | 4.3× slower | **0.59 s** | 8.1× slower | 2.1× slower | 18× slower | 18× slower |
-| gif | size | +267.9 % | **27.1 %** | +0.1 % | +0.0 % | +0.0 % | +0.0 % |
-|  | pack | 1.2× faster | 0.74 s | 3.5× slower | **12× faster** | 1.1× faster | 1.1× faster |
-|  | unpack | 4.0× slower | **0.02 s** | 2.0× slower | 3.0× slower | 8.0× slower | 1.5× slower |
-| foto | size | +0.5 % | 99.1 % | +0.4 % | +0.7 % | −10.2 % | **−10.3 %** |
-|  | pack | 8.4× faster | 9.5 s | 1.3× slower | **87× faster** | 3.1× faster | 2.3× faster |
-|  | unpack | 3.5× slower | **0.04 s** | 23× slower | 3.2× slower | 25× slower | 45× slower |
-| film | size | +1.1 % | **97.1 %** | +1.0 % | +2.0 % | +0.0 % | +0.0 % |
-|  | pack | 2.4× faster | 54 s | 2.8× slower | **19× faster** | 1.1× slower | 1.2× slower |
-|  | unpack | 4.6× slower | **0.38 s** | 14× slower | 4.2× slower | 2.9× slower | 7.9× slower |
-| arkiv | size | +9.2 % | 90.2 % | −0.7 % | +5.3 % | −3.4 % | **−3.4 %** |
-|  | pack | 1.7× faster | 95 s | 2.7× slower | **12× faster** | 1.1× slower | 13× slower |
-|  | unpack | 3.9× slower | **1.5 s** | 5.4× slower | 4.1× slower | 34× slower | 33× slower |
-| Qwen2.5‑0.5B Q4 | size | +0.1 % | 97.0 % | +0.2 % | −2.8 % | **−5.8 %** | **−5.8 %** |
-|  | pack | 2.4× faster | 53 s | 3.0× slower | **8.1× faster** | 3.6× faster | 3.3× faster |
-|  | unpack | 6.4× slower | **0.50 s** | 13× slower | 1.4× slower | 1.4× slower | 1.8× slower |
-| SmolLM2‑360M f16 | size | +4.1 % | 76.1 % | −7.6 % | **−13.4 %** | **−13.4 %** | **−13.4 %** |
-|  | pack | 1.3× slower | 91 s | 3.3× slower | 28× faster | **30× faster** | **30× faster** |
-|  | unpack | 2.2× slower | 3.0 s | 3.7× slower | 2.1× faster | **3.3× faster** | 2.7× faster |
-| Qwen2.5‑0.5B bf16 | size | +4.6 % | 75.7 % | −7.4 % | **−12.9 %** | **−12.9 %** | **−12.9 %** |
-|  | pack | 1.2× slower | 133 s | 2.6× slower | 20× faster | **34× faster** | **34× faster** |
-|  | unpack | 2.5× slower | 3.7 s | 3.1× slower | 2.8× faster | **3.4× faster** | 3.1× faster |
-| bge‑m3 f16 | size | +0.5 % | 90.0 % | −2.7 % | **−9.3 %** | **−9.3 %** | **−9.3 %** |
-|  | pack | 1.3× faster | 99 s | 2.7× slower | 8.8× faster | **14× faster** | 13× faster |
-|  | unpack | 3.2× slower | 2.8 s | 4.4× slower | **2.3× faster** | 2.2× faster | 1.9× faster |
-| Whisper‑v3 f16 | size | +0.6 % | 91.5 % | −3.2 % | **−8.7 %** | **−8.7 %** | **−8.7 %** |
-|  | pack | 1.2× faster | 209 s | 2.6× slower | **14× faster** | 6.9× faster | 12× faster |
-|  | unpack | 3.6× slower | 6.6 s | 2.2× slower | 1.9× faster | 2.1× faster | **2.6× faster** |
-| Qwen3‑8B Q5 | size | +0.5 % | 99.2 % | −0.1 % | −1.7 % | **−4.2 %** | −4.2 % |
-|  | pack | 1.5× faster | 350 s | 2.6× slower | **11× faster** | 8.1× faster | 8.2× faster |
-|  | unpack | 3.0× slower | 5.9 s | 1.5× slower | 1.1× slower | **1.3× faster** | 1.2× faster |
+| | | gzip −6 | zstd −19 (reference) | xz −9e | 7z −mx=9 | hz `fast` | hz `normal` | hz `smal` |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|
+| kod | size | +55.2 % | 14.5 % | −3.6 % | −3.6 % | +33.2 % | −3.0 % | **−25.0 %** |
+|  | pack | 12× faster | 32 s | 1.5× slower | 1.4× faster | **28× faster** | 4.1× faster | 1.6× slower |
+|  | unpack | 1.8× slower | **0.19 s** | 3.3× slower | 4.6× slower | 6.7× slower | 28× slower | 250× slower |
+| enwik8 | size | +38.4 % | 26.4 % | −5.9 % | −6.0 % | +34.3 % | −5.1 % | **−18.5 %** |
+|  | pack | 8.1× faster | 61 s | 1.9× slower | 1.4× slower | **63× faster** | 5.6× faster | 1.7× slower |
+|  | unpack | 2.6× slower | **0.26 s** | 5.3× slower | 5.5× slower | 3.6× slower | 6.3× slower | 213× slower |
+| silesia | size | +29.7 % | 24.8 % | −8.0 % | −7.4 % | +25.9 % | −7.5 % | **−23.8 %** |
+|  | pack | 5.2× faster | 62 s | 2.5× slower | 1.3× slower | **76× faster** | 4.7× faster | 1.6× slower |
+|  | unpack | 2.5× slower | **0.46 s** | 5.9× slower | 6.7× slower | 1.4× slower | 5.4× slower | 212× slower |
+| logg | size | +96.0 % | 4.9 % | −19.5 % | +7.4 % | +77.4 % | −18.0 % | **−68.4 %** |
+|  | pack | 14× faster | 212 s | 6.2× slower | 1.8× faster | **27× faster** | 1.7× faster | 3.1× slower |
+|  | unpack | 2.1× slower | **0.95 s** | 1.9× slower | 2.3× slower | 7.2× slower | 7.7× slower | 682× slower |
+| png | size | +58.2 % | 59.0 % | +6.1 % | −3.1 % | +10.4 % | −13.1 % | **−16.4 %** |
+|  | pack | 1.9× faster | 38 s | 3.0× slower | 1.2× faster | **19× faster** | 3.2× slower | 7.0× slower |
+|  | unpack | 4.3× slower | **0.59 s** | 8.1× slower | 11× slower | 2.1× slower | 18× slower | 18× slower |
+| gif | size | +267.9 % | **27.1 %** | +0.1 % | +0.1 % | +0.0 % | +0.0 % | +0.0 % |
+|  | pack | 1.2× faster | 0.74 s | 3.5× slower | 1.6× slower | **12× faster** | 1.1× faster | 1.1× faster |
+|  | unpack | 4.0× slower | **0.02 s** | 2.0× slower | 2.5× slower | 3.0× slower | 8.0× slower | 1.5× slower |
+| foto | size | +0.5 % | 99.1 % | +0.4 % | +0.2 % | +0.7 % | −10.2 % | **−10.3 %** |
+|  | pack | 8.4× faster | 9.5 s | 1.3× slower | 3.8× faster | **87× faster** | 3.1× faster | 2.3× faster |
+|  | unpack | 3.5× slower | **0.04 s** | 23× slower | 12× slower | 3.2× slower | 25× slower | 45× slower |
+| film | size | +1.1 % | **97.1 %** | +1.0 % | +0.2 % | +2.0 % | +0.0 % | +0.0 % |
+|  | pack | 2.4× faster | 54 s | 2.8× slower | 1.4× faster | **19× faster** | 1.1× slower | 1.2× slower |
+|  | unpack | 4.6× slower | **0.38 s** | 14× slower | 12× slower | 4.2× slower | 2.9× slower | 7.9× slower |
+| arkiv | size | +9.2 % | 90.2 % | −0.7 % | −3.2 % | +5.3 % | −3.4 % | **−3.4 %** |
+|  | pack | 1.7× faster | 95 s | 2.7× slower | 1.7× faster | **12× faster** | 1.1× slower | 13× slower |
+|  | unpack | 3.9× slower | **1.5 s** | 5.4× slower | 8.0× slower | 4.1× slower | 34× slower | 33× slower |
+| Qwen2.5‑0.5B Q4 | size | +0.1 % | 97.0 % | +0.2 % | +0.3 % | −2.8 % | **−5.8 %** | **−5.8 %** |
+|  | pack | 2.4× faster | 53 s | 3.0× slower | as zstd | **8.1× faster** | 3.6× faster | 3.3× faster |
+|  | unpack | 6.4× slower | **0.50 s** | 13× slower | 19× slower | 1.4× slower | 1.4× slower | 1.8× slower |
+| SmolLM2‑360M f16 | size | +4.1 % | 76.1 % | −7.6 % | −7.7 % | **−13.4 %** | **−13.4 %** | **−13.4 %** |
+|  | pack | 1.3× slower | 91 s | 3.3× slower | 2.4× slower | 28× faster | **30× faster** | **30× faster** |
+|  | unpack | 2.2× slower | 3.0 s | 3.7× slower | 4.1× slower | 2.1× faster | **3.3× faster** | 2.7× faster |
+| Qwen2.5‑0.5B bf16 | size | +4.6 % | 75.7 % | −7.4 % | −7.5 % | **−12.9 %** | **−12.9 %** | **−12.9 %** |
+|  | pack | 1.2× slower | 133 s | 2.6× slower | 1.9× slower | 20× faster | **34× faster** | **34× faster** |
+|  | unpack | 2.5× slower | 3.7 s | 3.1× slower | 3.3× slower | 2.8× faster | **3.4× faster** | 3.1× faster |
+| bge‑m3 f16 | size | +0.5 % | 90.0 % | −2.7 % | −2.7 % | **−9.3 %** | **−9.3 %** | **−9.3 %** |
+|  | pack | 1.3× faster | 99 s | 2.7× slower | 1.1× faster | 8.8× faster | **14× faster** | 13× faster |
+|  | unpack | 3.2× slower | 2.8 s | 4.4× slower | 7.0× slower | **2.3× faster** | 2.2× faster | 1.9× faster |
+| Whisper‑v3 f16 | size | +0.6 % | 91.5 % | −3.2 % | −3.1 % | **−8.7 %** | **−8.7 %** | **−8.7 %** |
+|  | pack | 1.2× faster | 209 s | 2.6× slower | as zstd | **14× faster** | 6.9× faster | 12× faster |
+|  | unpack | 3.6× slower | 6.6 s | 2.2× slower | 2.5× slower | 1.9× faster | 2.1× faster | **2.6× faster** |
+| Qwen3‑8B Q5 | size | +0.5 % | 99.2 % | −0.1 % | −0.1 % | −1.7 % | **−4.2 %** | −4.2 % |
+|  | pack | 1.5× faster | 350 s | 2.6× slower | 1.1× faster | **11× faster** | 8.1× faster | 8.2× faster |
+|  | unpack | 3.0× slower | 5.9 s | 1.5× slower | 2.0× slower | 1.1× slower | **1.3× faster** | 1.2× faster |
 
 All on the same machine, 24 threads. `normal` is measured with 2.4.0 on
 every line, `fast` and `smal` with 2.4.0 on the models, and `smal` also
 on kod and silesia; the remaining `fast` and `smal` rows are the 2.3
-measurements and have not been run again. The reading: zstd unpacks
+measurements and have not been run again. The reading: 7-Zip is xz's
+LZMA2 with a better frame around it — the same size as `xz -9e` on
+text, code and weights, packed up to twice as fast, 9 % under xz on
+PNG, and a third over it on the logs. It is never the smallest here and never the fastest. Against it hz
+`normal` is within 1 % on code, text and Silesia in a third to an
+eighth of the pack time, 10 % smaller on PNG and photos, 24 % smaller
+on logs and 4 to 7 % smaller on the models. And zstd unpacks
 quickest on every corpus, and nothing here comes near it; hz `fast`
 packs quickest on all nine, 12 to 87 times faster than zstd. `normal`
 is 3 to 18 % under zstd on text, code, logs and PNG, packs four to six

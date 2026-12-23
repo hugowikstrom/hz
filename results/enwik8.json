@@ -182,6 +182,21 @@
     "SwapFree": 16276,
     "loadavg": 4.33
    }
+  },
+  "7z -mx=9": {
+   "packare": "7z -mx=9",
+   "byte": 24799970,
+   "packsek": 82.95,
+   "uppacksek": 1.44,
+   "identisk": true,
+   "korpus_stabil": true,
+   "maskin": {
+    "MemFree": 9729,
+    "MemAvailable": 15882,
+    "SwapTotal": 40959,
+    "SwapFree": 18336,
+    "loadavg": 2.4
+   }
   }
  },
  "corpus": "enwik8"

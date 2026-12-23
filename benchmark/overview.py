@@ -4,7 +4,7 @@
 Reads results/<corpus>.json and results/models.json.  zstd -19 --long is
 the reference: its cell is archive bytes as a percentage of the input,
 seconds to pack and seconds to unpack.  Every other cell (gzip -6,
-xz -9e, hz fast, normal and smal) is the archive's size against zstd's,
+xz -9e, 7z -mx=9, hz fast, normal and smal) is the archive's size against zstd's,
 minus for smaller and plus for larger, and how many times faster or
 slower than zstd it packs and unpacks.  The best of each of the three on a line is in bold.  Nothing is
 measured here.
@@ -28,6 +28,7 @@ COLUMNS = [  # heading, row name in a corpus file, row name in models.json
     ("gzip −6", "tar.gz -6", "gzip -6"),
     ("zstd −19", "tar.zst -19 --long", "zstd -19 --long"),
     ("xz −9e", "tar.xz -9e", "xz -9e"),
+    ("7z −mx=9", "7z -mx=9", "7z -mx=9"),
     ("hz `fast`", "nvz snabb", "hz fast"),
     ("hz `normal`", "nvz normal", "hz normal"),
     ("hz `smal`", "nvz liten", "hz smal"),
@@ -88,9 +89,20 @@ def table_rows():
 
 # The figure: one line a corpus, three strips, zstd the vertical rule in
 # each.  xz is a grey square; the three hz modes are the coloured dots.
-MARKS = [(2, "xz −9e", "#8a8a8a", "sq"), (3, "hz fast", "#257de0", "o"),
-         (4, "hz normal", "#f47230", "o"), (5, "hz smal", "#00b894", "o")]
+MARKS = [(2, "xz −9e", "#8a8a8a", "sq"), (3, "7z −mx=9", "#3d3d3d", "di"), (4, "hz fast", "#257de0", "o"),
+         (5, "hz normal", "#f47230", "o"), (6, "hz smal", "#00b894", "o")]
 ROW, TOP, LEFT, STRIP, GAP = 34, 104, 168, 320, 34
+
+
+def mark(shape, x, y, colour, ring=True):
+    """A square for xz, a diamond for 7-Zip, a dot for hz."""
+    edge = ' stroke="#fff" stroke-width="1.500"' if ring else ""
+    if shape == "sq":
+        return f'<rect x="{x - 5:.1f}" y="{y - 5}" width="10" height="10" fill="{colour}"{edge}/>'
+    if shape == "di":
+        return (f'<path d="M{x:.1f} {y - 7} L{x + 7:.1f} {y} L{x:.1f} {y + 7} L{x - 7:.1f} {y} Z" '
+                f'fill="{colour}"{edge}/>')
+    return f'<circle cx="{x:.1f}" cy="{y}" r="6" fill="{colour}"{edge}/>'
 
 
 def figure():
@@ -101,13 +113,12 @@ def figure():
            f'<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="{height}" '
            f'font-family="Inter, Helvetica Neue, Arial, sans-serif">',
            '<text x="24" y="38" font-size="21" font-weight="700" fill="#191919">'
-           'xz and hz against zstd −19</text>',
+           'xz, 7-Zip and hz against zstd −19</text>',
            '<text x="24" y="62" font-size="13.5" fill="#666">Each line is one corpus or model; '
            'the black rule is zstd. Left of the rule is better in all three strips.</text>']
-    x = 770
+    x = 650
     for _, label, colour, shape in MARKS:
-        out.append(f'<rect x="{x}" y="27" width="11" height="11" fill="{colour}"/>' if shape == "sq" else
-                   f'<circle cx="{x + 6}" cy="33" r="6" fill="{colour}"/>')
+        out.append(mark(shape, x + 6, 33, colour, ring=False))
         out.append(f'<text x="{x + 18}" y="37.500" font-size="13.500" fill="#191919">{label}</text>')
         x += 120
     strips = [("archive size against zstd", "byte", [-60, -40, -20, 0, 20, 40, 60, 80], None),
@@ -150,9 +161,7 @@ def figure():
             out.append(f'<line x1="{min(p[0] for p in xs):.1f}" x2="{max(p[0] for p in xs):.1f}" '
                        f'y1="{y}" y2="{y}" stroke="#d6d6d6" stroke-width="1.500"/>')
             for px, colour, shape in xs:
-                out.append(f'<rect x="{px - 5:.1f}" y="{y - 5}" width="10" height="10" fill="{colour}" '
-                           f'stroke="#fff" stroke-width="1.500"/>' if shape == "sq" else
-                           f'<circle cx="{px:.1f}" cy="{y}" r="6" fill="{colour}" stroke="#fff" stroke-width="1.500"/>')
+                out.append(mark(shape, px, y, colour))
     out.append(f'<text x="24" y="{height - 14}" font-size="11.500" fill="#666">Time strips are logarithmic. '
                'hz 2.4.0, 24 threads; results/*.json and results/models.json. Dots lie on top of each other where modes '
                'tie. gzip is left out: its archive is the larger on every line.</text></svg>')

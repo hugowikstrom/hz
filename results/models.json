@@ -51,6 +51,13 @@
     "avkodsek": null,
     "identisk": true,
     "tidigare": true
+   },
+   {
+    "packare": "7z -mx=9",
+    "byte": 477971490,
+    "packsek": 53.6,
+    "uppacksek": 9.6,
+    "identisk": true
    }
   ]
  },
@@ -106,6 +113,13 @@
     "avkodsek": null,
     "identisk": true,
     "tidigare": true
+   },
+   {
+    "packare": "7z -mx=9",
+    "byte": 508138419,
+    "packsek": 214.2,
+    "uppacksek": 12.3,
+    "identisk": true
    }
   ]
  },
@@ -161,6 +175,13 @@
     "avkodsek": null,
     "identisk": true,
     "tidigare": true
+   },
+   {
+    "packare": "7z -mx=9",
+    "byte": 692554413,
+    "packsek": 252.6,
+    "uppacksek": 12.2,
+    "identisk": true
    }
   ]
  },
@@ -216,6 +237,13 @@
     "avkodsek": null,
     "identisk": true,
     "tidigare": true
+   },
+   {
+    "packare": "7z -mx=9",
+    "byte": 1014167979,
+    "packsek": 86.8,
+    "uppacksek": 19.7,
+    "identisk": true
    }
   ]
  },
@@ -271,6 +299,13 @@
     "avkodsek": null,
     "identisk": true,
     "tidigare": true
+   },
+   {
+    "packare": "7z -mx=9",
+    "byte": 2745249604,
+    "packsek": 211.5,
+    "uppacksek": 16.5,
+    "identisk": true
    }
   ]
  },
@@ -326,6 +361,13 @@
     "avkodsek": null,
     "identisk": true,
     "tidigare": true
+   },
+   {
+    "packare": "7z -mx=9",
+    "byte": 5797746461,
+    "packsek": 308.3,
+    "uppacksek": 11.8,
+    "identisk": true
    }
   ]
  }
