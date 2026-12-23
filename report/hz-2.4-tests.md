@@ -303,7 +303,42 @@ One block through each encoder, eight threads, a covering dictionary:
 | dickens, 10 MiB | 2 831 212 | 12 s | 2 868 480 | 1 s | +1.32 % |
 | x-ray, 8 MiB | 4 491 264 | 6 s | 4 460 538 | 1 s | −0.68 % |
 
-## 5. Language models: fast, normal and smal against gzip, zstd and xz
+## 5. Every corpus and model in one table
+
+Each cell is **archive size in % of the input · seconds to pack ·
+seconds to unpack**; the smallest archive on each line is in bold
+(`python3 benchmark/overview.py`, from `results/`). hz packs the nine
+corpora as trees and the other three get them through `tar`; the six
+model files are packed one at a time.
+
+| | gzip −6 | zstd −19 | xz −9e | hz `fast` | hz `normal` | hz `smal` |
+|:--|--:|--:|--:|--:|--:|--:|
+| kod | 22.6 · 2.7 · 0.3 | 14.5 · 32 · 0.2 | 14.0 · 48 · 0.6 | 19.4 · 1.2 · 1.3 | 14.1 · 8.0 · 5.3 | **10.9 · 51 · 48** |
+| enwik8 | 36.5 · 7.5 · 0.7 | 26.4 · 61 · 0.3 | 24.8 · 118 · 1.4 | 35.4 · 1.0 · 0.9 | 25.0 · 11 · 1.6 | **21.5 · 104 · 55** |
+| silesia | 32.2 · 12 · 1.2 | 24.8 · 62 · 0.5 | 22.8 · 154 · 2.7 | 31.3 · 0.8 · 0.6 | 23.0 · 13 · 2.5 | **18.9 · 101 · 98** |
+| logg | 9.5 · 15 · 2.0 | 4.9 · 212 · 0.9 | 3.9 · 1322 · 1.8 | 8.6 · 7.9 · 6.8 | 4.0 · 122 · 7.3 | **1.5 · 659 · 648** |
+| png | 93.2 · 20 · 2.5 | 59.0 · 38 · 0.6 | 62.5 · 113 · 4.8 | 65.1 · 2.0 · 1.2 | 51.2 · 121 · 11 | **49.3 · 266 · 11** |
+| gif | 99.8 · 0.6 · 0.1 | **27.1 · 0.7 · 0.0** | 27.2 · 2.6 · 0.0 | 27.1 · 0.1 · 0.1 | 27.1 · 0.7 · 0.2 | 27.1 · 0.7 · 0.0 |
+| foto | 99.6 · 1.1 · 0.1 | 99.1 · 9.5 · 0.0 | 99.5 · 12 · 0.9 | 99.9 · 0.1 · 0.1 | 89.0 · 3.0 · 1.0 | **88.9 · 4.1 · 1.8** |
+| film | 98.1 · 22 · 1.8 | **97.1 · 54 · 0.4** | 98.1 · 149 · 5.3 | 99.0 · 2.8 · 1.6 | 97.1 · 57 · 1.1 | 97.1 · 67 · 3.0 |
+| arkiv | 98.5 · 58 · 5.7 | 90.2 · 95 · 1.5 | 89.5 · 261 · 7.9 | 94.9 · 7.8 · 6.0 | 87.1 · 107 · 50 | **87.1 · 1197 · 48** |
+| Qwen2.5 0.5B Q4_K_M | 97.1 · 23 · 3.2 | 97.0 · 53 · 0.5 | 97.2 · 159 · 6.6 | 94.3 · 6.6 · 0.7 | **91.4 · 15 · 0.7** | **91.4 · 16 · 0.9** |
+| SmolLM2 360M f16 | 79.2 · 115 · 6.6 | 76.1 · 91 · 3.0 | 70.3 · 302 · 11 | **65.9 · 3.2 · 1.4** | **65.9 · 3.0 · 0.9** | **65.9 · 3.0 · 1.1** |
+| Qwen2.5 0.5B bf16 | 79.2 · 157 · 9.1 | 75.7 · 133 · 3.7 | 70.1 · 348 · 11 | **66.0 · 6.6 · 1.3** | **66.0 · 3.9 · 1.1** | **66.0 · 3.9 · 1.2** |
+| bge-m3 fp16 | 90.5 · 77 · 8.9 | 90.0 · 99 · 2.8 | 87.6 · 271 · 12 | **81.7 · 11 · 1.2** | **81.7 · 7.2 · 1.3** | **81.7 · 7.5 · 1.5** |
+| Whisper large-v3 f16 | 92.1 · 181 · 24 | 91.5 · 209 · 6.6 | 88.7 · 534 · 14 | **83.6 · 15 · 3.4** | **83.6 · 30 · 3.2** | **83.6 · 17 · 2.5** |
+| Qwen3 8B Q5_K_M | 99.6 · 238 · 18 | 99.2 · 350 · 5.9 | 99.1 · 926 · 9.0 | 97.5 · 32 · 6.2 | **95.0 · 43 · 4.5** | 95.0 · 43 · 4.8 |
+
+All on the same machine, 24 threads. `normal` is measured with 2.4.0 on
+every line, `fast` and `smal` with 2.4.0 on the models, and `smal` also
+on kod and silesia; the remaining `fast` and `smal` rows are the 2.3
+measurements and have not been run again. The reading: `normal` is
+within a percent or two of `xz -9e` on text and code in a tenth of its
+time, and well under it on images, archives and models; `smal` is the
+smallest on every line or within a few bytes of it, and on text it pays
+with an unpack as slow as its pack.
+
+## 6. Language models: fast, normal and smal against gzip, zstd and xz
 
 Six model files, each through hz in `fast`, `normal` and `smal` and
 through three packers everybody has (`python3 benchmark/models.py`,
@@ -344,7 +379,7 @@ rows are from the earlier measurement of the same files
 (`results/weights.json`), since `xz -9e` takes three to fifteen minutes
 a model.
 
-## 6. 2.2: the same bytes in less time
+## 7. 2.2: the same bytes in less time
 
 Every codec stream is what 2.1 wrote; what changed is how it is computed
 and how the work is spread. Mode `smal`, 2.1 against 2.2 in turn on one
@@ -365,7 +400,7 @@ fetch the next nibble's table rows early; the probe asks four pieces of
 its sample at once; all blocks share the cores through one limit; the
 shard grows with the archive, from 8 MiB to 32.
 
-## 7. Limits
+## 8. Limits
 
 * `ultra` needs its table again when unpacking: up to 2.4 GiB a block,
   and as many blocks at once as memory lets through.
