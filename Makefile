@@ -90,6 +90,78 @@ src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o $(DVOBJ) $(AGOBJ)
 src/hzjpg: src/hzjpg.c
 	$(CC) $(CFLAGS) -o $@ $<
 
+# --- hz.exe: the same program for 64-bit Windows, built here ------------------
+# A cross build: `zig cc` carries the mingw-w64 headers and libraries, so no
+# Windows machine and no SDK is needed.  The three libraries are not on this
+# system for that target; packaging/windows/build-deps.sh fetches their
+# release sources and builds them into WINDEPS, once.
+#
+#   packaging/windows/build-deps.sh        (once)
+#   make windows                           -> dist/hz-windows-x64/hz.exe
+#
+# The objects live in a directory of their own and share nothing with the
+# Linux build above, which this target neither needs nor touches.  What is
+# different in the sources is in three places: os_win.cpp stands in for
+# os_posix.cpp and worker.cpp, and src/cpp/win holds a <sys/mman.h> for the
+# vendored codecs (it says what it does).  The GPU part is not built.
+#
+# -static: one file to copy, with libc++ and the three libraries inside.
+# _FILE_OFFSET_BITS=64: off_t and fseeko are 32 bits on Windows without it,
+# and an archive is larger than that.
+WINDEPS   ?= $(HOME)/.cache/hz-opt/win/deps
+WINTARGET ?= x86_64-windows-gnu
+WINCC     ?= zig cc -target $(WINTARGET)
+WINCXX    ?= zig c++ -target $(WINTARGET)
+WINOUT     = dist/hz-windows-x64
+WINOBJ     = .build-win
+WINDEFS    = -D_FILE_OFFSET_BITS=64 -D__USE_MINGW_ANSI_STDIO=1 -DLZMA_API_STATIC
+WINCFLAGS  = $(CFLAGS) $(WINDEFS) -Isrc/cpp/win
+# -Wno-unused-const-variable: clang counts a constant g++ lets pass (codec.cpp).
+WINCXXFLAGS = $(CXXFLAGS) -Wno-unused-const-variable $(WINDEFS) -I$(WINDEPS)/include
+WIN_CPP    = $(filter-out src/cpp/os_posix.cpp src/cpp/worker.cpp,$(CPP_SOURCES)) src/cpp/os_win.cpp
+# C sources linked in beside the codec wrappers (a vendored library under
+# src/fl2, when there is one): each is compiled as it stands.
+WIN_EXTRA_C ?= $(wildcard src/fl2/*.c)
+WIN_OBJS   = $(WIN_CPP:src/cpp/%.cpp=$(WINOBJ)/%.o) \
+             $(addprefix $(WINOBJ)/,cwrap_hzcm.o cwrap_hzjpg.o davinci_isa.o argus_isa.o \
+               cwrap_davinci_base.o cwrap_davinci_v3.o cwrap_argus_base.o cwrap_argus_v3.o) \
+             $(patsubst %.c,$(WINOBJ)/extra/%.o,$(WIN_EXTRA_C))
+
+windows: $(WINOUT)/hz.exe
+
+$(WINOUT)/hz.exe: $(WIN_OBJS)
+	@[ -f $(WINDEPS)/lib/libzstd.a ] || { echo "no libraries in $(WINDEPS): run packaging/windows/build-deps.sh"; exit 1; }
+	@mkdir -p $(WINOUT)
+	$(WINCXX) $(WINCXXFLAGS) -static -o $@ $^ -L$(WINDEPS)/lib -lzstd -llzma -lz -lshell32
+	@rm -f $(WINOUT)/hz.pdb
+	@ls -l $@
+
+$(WINOBJ)/%.o: src/cpp/%.cpp
+	@mkdir -p $(@D)
+	$(WINCXX) $(WINCXXFLAGS) -MMD -MP -c $< -o $@
+$(WINOBJ)/cwrap_hzcm.o: src/cpp/cwrap_hzcm.c src/hzcm.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WINCFLAGS) -c $< -o $@
+$(WINOBJ)/cwrap_hzjpg.o: src/cpp/cwrap_hzjpg.c src/hzjpg.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WINCFLAGS) -c $< -o $@
+# The two builds of each context mixer and the choice between them, as above;
+# zig's clang knows the x86-64-v3 level and how to ask the processor for it.
+$(WINOBJ)/cwrap_davinci_%.o: src/cpp/cwrap_davinci.c $(wildcard src/davinci/*) src/cpp/win/sys/mman.h
+	@mkdir -p $(@D)
+	$(WINCC) $(WINCFLAGS) $(DVFLAGS) $(if $(filter v3,$*),-march=x86_64_v3,) -DDV_ISA=$* -c $< -o $@
+$(WINOBJ)/cwrap_argus_%.o: src/cpp/cwrap_argus.c $(wildcard src/argus/*) src/cpp/win/sys/mman.h
+	@mkdir -p $(@D)
+	$(WINCC) $(WINCFLAGS) $(DVFLAGS) $(if $(filter v3,$*),-march=x86_64_v3,) -DAG_ISA=$* -c $< -o $@
+$(WINOBJ)/%_isa.o: src/cpp/%_isa.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WINCFLAGS) -DDV_HAVE_V3=1 -c $< -o $@
+$(WINOBJ)/extra/%.o: %.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WINCFLAGS) -c $< -o $@
+
+-include $(WIN_CPP:src/cpp/%.cpp=$(WINOBJ)/%.d)
+
 gpu: src/hzgpu $(SPV)
 
 no-gpu:
@@ -149,10 +221,10 @@ dist:
 
 clean:
 	rm -f src/hzjpg src/hzcm src/hzgpu src/hz src/cpp/*.o src/cpp/*.d $(SPV)
-	rm -rf dist .bygg-enfil
+	rm -rf dist .bygg-enfil .build-win
 
 
-.PHONY: dist all test clean gpu no-gpu install uninstall man
+.PHONY: dist all test clean gpu no-gpu install uninstall man windows
 
 src/hzcm: src/hzcm.c
 	$(CC) $(CFLAGS) -o $@ $<

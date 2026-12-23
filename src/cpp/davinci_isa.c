@@ -22,6 +22,9 @@
  * and it is not a tuning knob: the slow path is slow.
  */
 #include <stdlib.h>
+#ifdef _WIN32
+#include "win/cpu_v3.h"      /* this toolchain's runtime cannot be asked */
+#endif
 
 int davinci_pack_base(int level);
 int davinci_unpack_base(void);
@@ -51,8 +54,12 @@ static int dv_use_v3(void) {
         if (off && *off && *off != '0') {
             chosen = 0;
         } else {
+#ifdef _WIN32
+            chosen = hz_cpu_v3();
+#else
             __builtin_cpu_init();
             chosen = __builtin_cpu_supports("x86-64-v3") ? 1 : 0;
+#endif
         }
     }
     return chosen;

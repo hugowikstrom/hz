@@ -449,6 +449,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // where small stops for the sake of the unpack: see the modes in main.cpp.
     const bool ultra = o.mode == "ultra", smallest = ultra || o.mode == "smal";
     wts_set_quick(o.mode == "fast");
+    if (os::WINDOWS && o.mode == "gpu") throw Error("mode gpu is not part of the Windows build");
     const std::string root = os::real_path(root_in);
     if (root.empty()) throw Error(root_in + ": does not exist");
     // Where a name of the tree is read from: see Members in tree.hpp.
@@ -1315,6 +1316,7 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
     // photos in sequence is two minutes where 24 abreast is eight seconds.
     // Directories already exist and no two entries write the same file,
     // so the only shared state is the blocks, which are only read.
+    std::atomic<size_t> no_link{0};
     std::vector<const Entry*> file_entries;
     for (const Entry &q : reg.entries)
         if (q.kind != Kind::Dir && wanted(q) == 1 && !place(q).empty()) file_entries.push_back(&q);
@@ -1323,7 +1325,14 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         std::string s = place(p);
         if (p.kind == Kind::Link) {
             os::remove(s);
-            if (!os::make_link(p.target, s)) throw Error(s + ": cannot create the link");
+            if (!os::make_link(p.target, s)) {
+                // Windows keeps links for those with the privilege.  The
+                // rest of the archive is still theirs to have: the link is
+                // left out and counted, never replaced by what it names.
+                if (!os::WINDOWS) throw Error(s + ": cannot create the link");
+                no_link++;
+                return;
+            }
             set_metadata(s, 0, p.mtime_ns, true);
         } else if (p.kind == Kind::File) {
             if (p.obj < 0 || (size_t)p.obj >= reg.objects.size()) throw Error(s + ": entry points wrong");
@@ -1431,6 +1440,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         if (s.empty()) continue;
         set_metadata(s, it->mode, it->mtime_ns, false);
     }
+    if (no_link)
+        fprintf(stderr, "  warning: %zu symbolic links were not created (Windows asks a privilege for them)\n", no_link.load());
     double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     say(strf("  done in %.1fs", sec));
 }

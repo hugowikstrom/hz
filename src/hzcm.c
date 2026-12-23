@@ -489,6 +489,12 @@ static int unpack_stream(FILE *in, FILE *out) {
 
 /* ------------------------------------------------------- gzip-style CLI -- */
 /*
+ * HZCM_STREAMS_ONLY leaves this section out.  hz links the two functions
+ * above and nothing below them, and its Windows build has no utimensat
+ * for the files hzcm on its own would keep the time of.
+ */
+#ifndef HZCM_STREAMS_ONLY
+/*
  * hzcm is invoked like gzip:
  *
  *     hzcm file           -> file.hzcm, the original is removed
@@ -690,3 +696,4 @@ int main(int argc, char **argv) {
     for (; i < argc; i++) err |= do_file(argv[i], fl);
     return err;
 }
+#endif /* HZCM_STREAMS_ONLY */
