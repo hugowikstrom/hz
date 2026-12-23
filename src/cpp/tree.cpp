@@ -2,12 +2,7 @@
 // Tree walking and content classification: scan a directory into Entry
 // records, classify file heads, restore metadata on unpack.
 #include "tree.hpp"
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <fnmatch.h>
-#include <dirent.h>
-#include <unistd.h>
-#include <fcntl.h>
+#include "os.hpp"
 #include <cstring>
 #include <algorithm>
 #include <set>
@@ -52,12 +47,19 @@ std::string classify(const std::string &path, const u8 *head, size_t n) {
     return "binar";
 }
 
-std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool follow_top,
+std::string tree_path(const std::string &root, const Members &top, const std::string &rel) {
+    if (top.empty() || rel.empty()) return rel.empty() ? root : root + "/" + rel;
+    const size_t cut = rel.find('/');
+    const auto m = top.find(rel.substr(0, cut));
+    if (m == top.end()) throw Error(rel + ": not a member");
+    return cut == std::string::npos ? m->second : m->second + rel.substr(cut);
+}
+
+std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, const Members &top,
                              const std::vector<std::string> &exclude, const std::string &prefix) {
     auto left_out = [&](const std::string &name, const std::string &path) {
         for (const std::string &pat : exclude)
-            if (!fnmatch(pat.c_str(), name.c_str(), 0) || !fnmatch(pat.c_str(), path.c_str(), 0)
-                || !fnmatch(pat.c_str(), (prefix + path).c_str(), 0)) return true;
+            if (os::match(pat, name) || os::match(pat, path) || os::match(pat, prefix + path)) return true;
         return false;
     };
     std::vector<Entry> entries;
@@ -69,51 +71,42 @@ std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool foll
     while (!queue.empty()) {
         std::string rel = queue.front();
         queue.erase(queue.begin());
-        std::string full = rel.empty() ? root : root + "/" + rel;
+        std::string full = tree_path(root, top, rel);
 
-        // A member of a list (follow_top) is a link in the scratch root: its
-        // mode and time are those of what it points at, not the link's.
-        struct stat st;
-        const bool member = follow_top && !rel.empty() && rel.find('/') == std::string::npos;
-        if ((member ? stat(full.c_str(), &st) : lstat(full.c_str(), &st)) != 0) throw Error(full + ": cannot read");
+        // A member of a list is named by the user, and may be named through
+        // a link: its mode and time are those of what it is, not the link's.
+        const bool member = !top.empty() && !rel.empty() && rel.find('/') == std::string::npos;
+        const os::Stat st = os::stat(full, member);
+        if (!st) throw Error(full + ": cannot read");
         Entry dir; dir.path = rel; dir.kind = Kind::Dir;
-        dir.mode = st.st_mode & 07777;
-        dir.mtime_ns = (i64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+        dir.mode = st.mode;
+        dir.mtime_ns = st.mtime_ns;
         entries.push_back(dir);
 
-        DIR *d = opendir(full.c_str());
-        if (!d) throw Error(full + ": cannot open");
         std::vector<std::string> names;
-        for (struct dirent *e; (e = readdir(d)); ) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            names.push_back(e->d_name);
-        }
-        closedir(d);
+        if (!top.empty() && rel.empty()) for (const auto &m : top) names.push_back(m.first);
+        else if (!os::list_dir(full, &names)) throw Error(full + ": cannot open");
         std::sort(names.begin(), names.end());
 
         std::vector<std::string> subdirs;
         for (const std::string &nm : names) {
             std::string r = rel.empty() ? nm : rel + "/" + nm;
             if (!exclude.empty() && left_out(nm, r)) continue;
-            std::string f = root + "/" + r;
-            struct stat s2;
-            if ((follow_top && rel.empty() ? stat(f.c_str(), &s2) : lstat(f.c_str(), &s2)) != 0) continue;
-            i64 mt = (i64)s2.st_mtim.tv_sec * 1000000000 + s2.st_mtim.tv_nsec;
-            if (S_ISLNK(s2.st_mode)) {
+            std::string f = tree_path(root, top, r);
+            const os::Stat s2 = os::stat(f, !top.empty() && rel.empty());
+            if (!s2) continue;
+            if (s2.type == os::Type::Link) {
                 // A symlink to a directory must be caught here: testing
                 // for directories first drops it silently from the archive
                 // — the fault the test suite found in the Python version.
-                char buf[4096];
-                ssize_t l = readlink(f.c_str(), buf, sizeof buf - 1);
-                if (l < 0) continue;
-                buf[l] = 0;
-                Entry p; p.path = r; p.kind = Kind::Link; p.target = buf; p.mtime_ns = mt;
+                Entry p; p.path = r; p.kind = Kind::Link; p.mtime_ns = s2.mtime_ns;
+                if (!os::read_link(f, &p.target)) continue;
                 entries.push_back(p);
-            } else if (S_ISDIR(s2.st_mode)) {
+            } else if (s2.type == os::Type::Dir) {
                 subdirs.push_back(r);
-            } else if (S_ISREG(s2.st_mode)) {
-                Entry p; p.path = r; p.kind = Kind::File; p.mode = s2.st_mode & 07777;
-                p.mtime_ns = mt; p.size = (u64)s2.st_size;
+            } else if (s2.type == os::Type::File) {
+                Entry p; p.path = r; p.kind = Kind::File; p.mode = s2.mode;
+                p.mtime_ns = s2.mtime_ns; p.size = s2.size;
                 entries.push_back(p);
             } else {
                 (*skipped)++;      // pipes, sockets, devices
@@ -122,18 +115,6 @@ std::vector<Entry> scan_tree(const std::string &root, size_t *skipped, bool foll
         queue.insert(queue.begin(), subdirs.begin(), subdirs.end());
     }
     return entries;
-}
-
-void set_metadata(const std::string &path, u32 mode, i64 mtime_ns, bool is_link) {
-    struct timespec times[2];
-    times[0].tv_sec = mtime_ns / 1000000000; times[0].tv_nsec = mtime_ns % 1000000000;
-    times[1] = times[0];
-    if (is_link) {
-        utimensat(AT_FDCWD, path.c_str(), times, AT_SYMLINK_NOFOLLOW);
-        return;
-    }
-    if (chmod(path.c_str(), mode) != 0) { /* chmod is best effort */ }
-    utimensat(AT_FDCWD, path.c_str(), times, 0);
 }
 
 }  // namespace hz

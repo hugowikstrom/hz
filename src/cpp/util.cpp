@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Shared helpers: string utilities, blake2b-128, checked file I/O.
-#include <ftw.h>
 #include "hz.hpp"
+#include "os.hpp"
 #include <cerrno>
 #include <cstring>
 #include <cstdlib>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/mman.h>
 #include <cstdarg>
 #include <algorithm>
 
@@ -38,11 +34,6 @@ std::string hex(const u8 *d, size_t n) {
         out[i*2+1] = digits[d[i] & 15];
     }
     return out;
-}
-
-std::string temp_dir() {
-    const char *t = getenv("TMPDIR");
-    return (t && t[0]) ? t : "/tmp";
 }
 
 // --- blake2b-128 ------------------------------------------------------------
@@ -176,37 +167,18 @@ void Blake2b::final(u8 out[16]) {
 }
 
 // --- files ------------------------------------------------------------------
-Mapped::Mapped(const std::string &path) {
-    const int fd = open(path.c_str(), O_RDONLY);
-    if (fd < 0) throw Error(path + ": cannot open");
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); throw Error(path + ": cannot map"); }
-    n = (size_t)st.st_size;
-    if (n) {
-        void *m = mmap(nullptr, n, PROT_READ, MAP_PRIVATE, fd, 0);
-        if (m == MAP_FAILED) { close(fd); n = 0; throw Error(path + ": cannot map"); }
-        p = (const u8 *)m;
-    }
-    close(fd);
-}
-Mapped::~Mapped() { if (p) munmap((void *)p, n); }
-Mapped &Mapped::operator=(Mapped &&o) noexcept {
-    if (this != &o) { if (p) munmap((void *)p, n); p = o.p; n = o.n; o.p = nullptr; o.n = 0; }
-    return *this;
-}
-
 Byte read_file(const std::string &path) {
-    FILE *f = fopen(path.c_str(), "rb");
+    FILE *f = os::open(path, "rb");
     if (!f) throw Error(path + ": cannot open");
     // One allocation, one read. Reading in 64 kB chunks into a growing
     // vector re-copies roughly the whole file once — measurable in a
     // packer whose fast mode is dominated by these sweeps. The size from
-    // fstat is a hint, not a guarantee (the file may grow between stat and
-    // read), so any tail beyond st_size is read chunkwise below.
-    struct stat st;
+    // stat is a hint, not a guarantee (the file may grow between stat and
+    // read), so any tail beyond it is read chunkwise below.
+    const os::Stat st = os::stat(path, true);
     Byte d;
-    if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-        d.resize((size_t)st.st_size);
+    if (st.type == os::Type::File && st.size > 0) {
+        d.resize((size_t)st.size);
         size_t got = fread(d.data(), 1, d.size(), f);
         d.resize(got);
     }
@@ -246,7 +218,7 @@ void close_checked(FILE *f, const std::string &what, bool sync) {
         int e = errno; fclose(f);
         throw Error(what + ": could not flush (" + std::strerror(e) + ")");
     }
-    if (sync && fsync(fileno(f)) != 0 && errno != EINVAL && errno != ENOTTY) {
+    if (sync && os::sync(f) != 0 && errno != EINVAL && errno != ENOTTY) {
         int e = errno; fclose(f);
         throw Error(what + ": could not sync to disk (" + std::strerror(e) + ")");
     }
@@ -254,16 +226,8 @@ void close_checked(FILE *f, const std::string &what, bool sync) {
         throw Error(what + ": could not close (" + std::strerror(errno) + ")");
 }
 
-// A scratch tree goes the way it came: by system calls. It went through
-// `rm -rf '...'` in a shell before, and an apostrophe in TMPDIR ended the
-// quoting there.
-void remove_tree(const std::string &path) {
-    nftw(path.c_str(), [](const char *p, const struct stat *, int, struct FTW *) { return remove(p); },
-         32, FTW_DEPTH | FTW_PHYS);
-}
-
 void write_file(const std::string &path, const u8 *d, size_t n) {
-    FILE *f = fopen(path.c_str(), "wb");
+    FILE *f = os::open(path, "wb");
     if (!f) throw Error(path + ": cannot write");
     try { write_checked(f, d, n, path); }
     catch (...) { fclose(f); throw; }
