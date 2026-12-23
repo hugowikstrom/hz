@@ -141,16 +141,16 @@
   "nvz normal": {
    "packare": "nvz normal",
    "byte": 3719843,
-   "packsek": 0.6,
-   "uppacksek": 0.04,
+   "packsek": 0.68,
+   "uppacksek": 0.16,
    "identisk": true,
    "korpus_stabil": true,
    "maskin": {
-    "MemFree": 6296,
-    "MemAvailable": 11192,
+    "MemFree": 9542,
+    "MemAvailable": 19403,
     "SwapTotal": 40959,
-    "SwapFree": 14436,
-    "loadavg": 2.02
+    "SwapFree": 21229,
+    "loadavg": 3.67
    }
   },
   "nvz liten": {

@@ -140,32 +140,32 @@
   },
   "nvz normal": {
    "packare": "nvz normal",
-   "byte": 9624447,
-   "packsek": 46.6,
-   "uppacksek": 4.61,
+   "byte": 9735995,
+   "packsek": 7.98,
+   "uppacksek": 5.33,
    "identisk": true,
    "korpus_stabil": true,
    "maskin": {
-    "MemFree": 3250,
-    "MemAvailable": 9768,
+    "MemFree": 9108,
+    "MemAvailable": 20206,
     "SwapTotal": 40959,
-    "SwapFree": 15576,
-    "loadavg": 3.6
+    "SwapFree": 21291,
+    "loadavg": 3.73
    }
   },
   "nvz liten": {
    "packare": "nvz liten",
    "byte": 7529283,
-   "packsek": 90.34,
-   "uppacksek": 67.88,
+   "packsek": 51.21,
+   "uppacksek": 47.54,
    "identisk": true,
    "korpus_stabil": true,
    "maskin": {
-    "MemFree": 4437,
-    "MemAvailable": 10026,
+    "MemFree": 10827,
+    "MemAvailable": 19220,
     "SwapTotal": 40959,
-    "SwapFree": 2148,
-    "loadavg": 11.83
+    "SwapFree": 20857,
+    "loadavg": 3.82
    }
   },
   "nvz utan knep": {

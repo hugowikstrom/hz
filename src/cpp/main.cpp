@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "-h" || cmd == "--help") { help(); return 0; }
-    if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.3.2 (c++)\n"); return 0; }
+    if (cmd == "-V" || cmd == "--version") { printf("hyperZip (hz) 2.4.0 (c++)\n"); return 0; }
 
     // No subcommand: the gzip surface. `nvz file` packs, `nvz -d file.nv`
     // unpacks, and the flags mean what they mean in gzip.

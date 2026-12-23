@@ -37,7 +37,7 @@ COLS = [('tar.gz -6', 'gzip \u22126', 'deflate: LZ77+Huffman'),
         ('nvz snabb', 'hZ fast', 'dedup+sort+zstd \u22123'),
         ('nvz utan knep', 'hZ plain', 'probe only, no tricks'),
         ('nvz normal', 'hZ normal', 'transforms+probe zstd/xz'),
-        ('nvz liten', 'hZ small', '+ context mixing: hzcm/DaVinci/Argus')]
+        ('nvz liten', 'hZ smal', '+ context mixing: hzcm/DaVinci/Argus')]
 
 CSS = """
  * { box-sizing: border-box; margin: 0; padding: 0; }

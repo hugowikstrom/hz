@@ -31,7 +31,7 @@ TITLES = {'kod': 'source code', 'png': 'images (PNG)', 'foto': 'photos (JPEG)',
           'gif': 'images (GIF)', 'film': 'video (H.264/VP9)',
           'arkiv': 'archives (zip/tar.gz)', 'logg': 'log files',
           'silesia': 'Silesia', 'enwik8': 'enwik8'}
-MODES = {'snabb': 'fast', 'normal': 'normal', 'liten': 'small'}
+MODES = {'snabb': 'fast', 'normal': 'normal', 'liten': 'smal'}
 OPPONENTS = {'tar.xz -9e': '`xz -9e`', 'tar.zst -22 --ultra': '`zstd -22`',
              'tar.zst -19 --long': '`zstd -19`', 'tar.bz2 -9': '`bzip2 -9`',
              'tar.gz -6': '`gzip -6`', 'tar.gz -9 (pigz)': '`pigz -9`',

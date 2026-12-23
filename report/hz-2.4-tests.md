@@ -1,6 +1,6 @@
-# hyperZip 2.3.2 — test report
+# hyperZip 2.4.0 — test report
 
-*22 December 2026. Machine: Ryzen AI 9 HX 470, 24 threads, 28 GiB of
+*23 December 2026. Machine: Ryzen AI 9 HX 470, 24 threads, 28 GiB of
 memory, about 2 GHz, Linux. Every hz archive in this report was unpacked
 and compared with its source bit for bit.*
 
@@ -8,7 +8,12 @@ and compared with its source bit for bit.*
 
 | what | result |
 |:--|:--|
-| the suite, `tests/test-all.sh` | 130 of 130 checks |
+| the suite, `tests/test-all.sh` | 134 of 134 checks |
+| the Windows build under Wine, `tests/windows.sh` | 27 of 27 checks |
+| `normal` in 2.4 against 2.3.2 | packs 6 to 47 times faster where xz does the work on text, for 0.5 to 2.1 % more bytes; PNG 0.5 % and the archive corpus 6.9 % smaller |
+| programs, 270 files from `/usr/bin` | 2.9 % under 2.3.2 with the x86 filter, in 25 s against 184 |
+| smaller and faster than the best established packer | on six corpora of nine |
+| archives written by 2.4 | unpack identically with 2.0 and 2.3.2, and the portable tool reads their xz blocks |
 | the three review flaws, `tests/flaws.sh` | remain fixed |
 | random trees, `tests/random-trees.py 30`, all four modes drawn | 30 of 30 bit-exact |
 | the default mode | `normal`: a slow pack, a fast unpack |
@@ -21,7 +26,7 @@ and compared with its source bit for bit.*
 
 ## 2. Correctness
 
-* `tests/test-all.sh`: 130 checks — symlinks, åäö and newlines in
+* `tests/test-all.sh`: 134 checks — symlinks, åäö and newlines in
   names, timestamps from 1985 and 2031, damaged archives, every codec's
   round trip, the sharded containers of all three context mixers, and
   each of the four modes over one tree. New in 2.3: a GGUF beside other
@@ -32,7 +37,7 @@ and compared with its source bit for bit.*
   an input on which two of a context mixer's models share a table
   bucket, which the vectorised counter update has to notice.
 * `tests/flaws.sh`: the three flaws of the first review, as regressions.
-* `tests/random-trees.py 30 --seed 20261228`: thirty random trees in modes
+* `tests/random-trees.py 30 --seed 20261231`: thirty random trees in modes
   drawn from all four, packed, unpacked and compared.
 * The codec streams of 2.2 against 2.1: all twelve Silesia files through
   DaVinci and through Argus, in the base build and the AVX2 build — 26 of
@@ -74,7 +79,32 @@ and compared with its source bit for bit.*
   writing over a member that is there; `tf` and `xvf` name what was
   picked and a name not in the archive is an error; scratch space is
   cleared by system calls, not through a shell.
-* An archive is the same bytes at any `-j`.
+* New in 2.4, the fast xz encoder: a block of 6 MiB comes back from
+  liblzma's encoder, from Fast LZMA2 and from both side by side; the fast
+  stream is within 5 % of the slow one and `both` keeps the smaller; the
+  portable tool, which knows only Python's `lzma`, reads the block; and
+  the same pack twice writes the same bytes.
+* New in 2.4, the x86 filter: three programs go out as `xz9e-x86` from
+  both encoders, smaller than without the filter, and come back from hz
+  and from the portable tool. Every filtered block is decoded once by
+  liblzma at pack time before it is kept.
+* New in 2.4, the Windows names: backslash, colon, a trailing dot or
+  space, the device names and names that differ only in case are refused
+  on Windows, and on Linux with `HZ_WIN_NAMES=1`.
+* New in 2.4, `hz.exe`: `tests/windows.sh` runs the Windows build under
+  Wine 10 against the Linux hz — both directions in all four modes, the
+  three command surfaces, pipes, names that are not ASCII, a path of 352
+  characters, and twenty hostile archives refused with nothing written.
+  **It has not been run on Windows itself**, and Wine cannot show
+  symbolic links, junctions, a real console or NTFS's own case folding.
+* An archive is the same bytes run to run. Since 2.4 an xz block of
+  4 MiB and up depends on `-j` below eight, because the fast encoder cuts
+  a block once per thread.
+* Compatibility of 2.4: an archive packed by 2.4 in `normal` — its xz
+  blocks from the fast encoder, some with the x86 filter — passes
+  `hz -t` in 2.0 and in 2.3.2. enwik8 packed by `hz.exe` under Wine is
+  the same block, byte for byte, as the Linux build writes, and unpacks
+  there.
 
 ## 3. The four modes
 
@@ -231,7 +261,48 @@ is built on — analyse twice at pack time, write down what was found, and
 let the decoder look it up: the weight coder's fitted models, the rank
 table of the token ids, the columns of the JSON lines.
 
-## 4. 2.2: the same bytes in less time
+## 4. 2.4: xz on every core
+
+Until 2.4 `normal`'s pack time was liblzma's match finder, one thread.
+2.4 writes the same LZMA2 with Fast LZMA2 on every core and wraps it in
+an `.xz` container by hand, so the block is an ordinary xz stream under
+the old codec name and the format does not change. `smal` and `ultra`
+run both encoders and keep the smaller stream. `normal`, measured with
+the harness on a machine at load 4 or under (`results/*.json`; 2.3.2 in
+`results/fore-2.4-20261223/`):
+
+| corpus | 2.3.2 bytes | pack | unpack | 2.4 bytes | pack | unpack | bytes |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| Source code | 9 624 447 | 47 s | 4.6 s | 9 735 995 | 8.0 s | 5.3 s | +1.16 % |
+| enwik8 | 24 735 442 | 126 s | 2.0 s | 25 035 314 | 11 s | 1.6 s | +1.21 % |
+| Silesia | 48 380 400 | 92 s | 2.5 s | 48 640 688 | 13 s | 2.5 s | +0.54 % |
+| PNG | 235 235 738 | 130 s | 8.2 s | 234 028 534 | 121 s | 11 s | −0.51 % |
+| Archives | 1 218 897 992 | 11 s | 6.4 s | 1 135 433 683 | 107 s | 50 s | −6.85 % |
+| Logs | 42 638 251 | 5684 s | 11 s | 43 511 255 | 122 s | 7.3 s | +2.05 % |
+
+gif, photos and film hold no xz block and are the same bytes as before.
+The archive corpus is smaller because `normal` now tries xz over the
+whole block where the sample could not rank it, and keeps it where it
+wins a percent; it pays on the way back, 50 s against 6. The PNG corpus
+is smaller because the dictionary is sized against the blocks that are
+in the encoder at once, not against one block a core.
+
+A block of machine code is written with xz's x86 filter where the
+sample says it pays: 270 programs from `/usr/bin`, 420 MB, are
+92 249 803 bytes in 25 s, against 94 990 519 in 184 s with 2.3.2.
+
+One block through each encoder, eight threads, a covering dictionary:
+
+| input | xz −9e | | Fast LZMA2 | | bytes |
+|:--|--:|--:|--:|--:|--:|
+| enwik8, 95 MiB | 24 766 756 | 139 s | 25 077 081 | 10 s | +1.25 % |
+| source code as a tar, 72 MiB | 9 671 372 | 75 s | 9 787 335 | 9 s | +1.20 % |
+| Silesia as a tar, 202 MiB | 48 368 412 | 202 s | 48 613 499 | 19 s | +0.51 % |
+| mozilla, 49 MiB | 13 376 240 | 40 s | 13 395 410 | 4 s | +0.14 % |
+| dickens, 10 MiB | 2 831 212 | 12 s | 2 868 480 | 1 s | +1.32 % |
+| x-ray, 8 MiB | 4 491 264 | 6 s | 4 460 538 | 1 s | −0.68 % |
+
+## 5. 2.2: the same bytes in less time
 
 Every codec stream is what 2.1 wrote; what changed is how it is computed
 and how the work is spread. Mode `smal`, 2.1 against 2.2 in turn on one
@@ -252,7 +323,7 @@ fetch the next nibble's table rows early; the probe asks four pieces of
 its sample at once; all blocks share the cores through one limit; the
 shard grows with the archive, from 8 MiB to 32.
 
-## 5. Limits
+## 6. Limits
 
 * `ultra` needs its table again when unpacking: up to 2.4 GiB a block,
   and as many blocks at once as memory lets through.
@@ -265,3 +336,11 @@ shard grows with the archive, from 8 MiB to 32.
   slower mode could use.
 * The portable Python tool reads `normal` archives only where the probe
   chose zstd or xz; `hz pack --portable` writes one it reads whole.
+* `hz.exe` has been run under Wine only. Symbolic links, junctions, a
+  real console and NTFS's own case folding are untested.
+* `normal` on source code is 0.7 % larger than `xz -9e` since 2.4, where
+  2.3.2 was 0.5 % smaller: the fast encoder's percent, paid for a pack of
+  8 s instead of 47. `HZ_XZ=both` buys the bytes back at the old time.
+* The timings of 2.4 were taken on a machine other sessions were using;
+  each row waited for a load of 4 or under, and the older rows of the
+  same tables were not re-measured.
