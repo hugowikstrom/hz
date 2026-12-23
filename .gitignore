@@ -28,3 +28,4 @@ dist/
 report/broad-evaluation.html
 # kompilatorns beroendefiler (-MMD)
 src/cpp/*.d
+src/fl2/*.o

@@ -1,0 +1,6 @@
+Fast LZMA2, by Conor McCarthy: https://github.com/conor42/fast-lzma2
+Commit 967306d39daacf9a14ad923c86fa7f9c4552b59b, files unchanged.
+
+Dual-licensed BSD (LICENSE) and GPLv2 (COPYING); hz takes it under GPLv2.
+Only the encoder is here.  hz writes its output inside an .xz container and
+reads it back through liblzma: see xz_fast() in src/cpp/codec.cpp.

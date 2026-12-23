@@ -450,6 +450,15 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
     // where small stops for the sake of the unpack: see the modes in main.cpp.
     const bool ultra = o.mode == "ultra", smallest = ultra || o.mode == "smal";
     wts_set_quick(o.mode == "fast");
+    // A second, whole-block pass of xz where the sample could not rank it.
+    // It was `smal`'s alone while xz meant liblzma on one thread; the fast
+    // encoder makes it cheap enough for `normal` (HZ_COVER=0 measures without).
+    const char *cover_env = getenv("HZ_COVER");
+    const bool covering = smallest || (o.mode == "normal" && !(cover_env && *cover_env == '0'));
+    {   // HZ_XZ overrides, for measuring one encoder against the other.
+        const char *e = getenv("HZ_XZ");
+        xz_set_engine(e ? e : smallest ? "both" : "fast");
+    }
     char real[4096];
     if (!realpath(root_in.c_str(), real)) throw Error(root_in + ": does not exist");
     std::string root = real;
@@ -923,7 +932,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                     return compress("zstd22", b.data(), b.size(), per_block, concurrent); });
                 Byte lz;
                 std::string variant;
-                if (smallest && !o.portable) {
+                if (covering && !o.portable) {
                     variant = xz_variant(b.data(), b.size());
                     lz = compress(variant, b.data(), b.size(), per_block, concurrent);
                 }
@@ -938,7 +947,7 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
                 // beat nvz with in section 3.6 of the report. The step is a
                 // full extra compression, worth 2.3 % on the archive corpus
                 // — affordable only in the mode that exists to be smallest.
-                if (!lz.empty() && lz.size() < packed[k].size()) {
+                if (!lz.empty() && (double)lz.size() < (double)packed[k].size() * (smallest ? 1.0 : 0.99)) {
                     packed[k] = std::move(lz);
                     cod = variant;
                 }
@@ -996,11 +1005,14 @@ u64 pack(const std::string &root_in, const std::string &archive, const PackOpts 
             // flipped (the archive-corpus block, 8.2 %) the probe's lead
             // was under one percent. The threshold stands at eight percent,
             // with margin on the safe side.
-            if (smallest && !o.portable && cod.rfind("xz9e", 0) != 0 && cod != "ra"
+            if (covering && !o.portable && cod.rfind("xz9e", 0) != 0 && cod != "ra"
                 && margin < 0.08 && b.size() > (16u << 20)) {
                 std::string variant = xz_variant(b.data(), b.size());
                 Byte lz = compress(variant, b.data(), b.size(), per_block, concurrent);
-                if (lz.size() < packed[k].size()) {
+                // `normal` also answers for the unpack: xz restores a tenth
+                // as fast as zstd, so there it has to earn the block by a
+                // percent.  `smal` takes any byte.
+                if ((double)lz.size() < (double)packed[k].size() * (smallest ? 1.0 : 0.99)) {
                     packed[k] = std::move(lz);
                     cod = variant;
                 }

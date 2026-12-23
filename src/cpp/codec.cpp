@@ -11,6 +11,7 @@
 #include <functional>
 #include <zstd.h>
 #include <lzma.h>
+#include "../fl2/fast-lzma2.h"
 #include <cstring>
 #include <algorithm>
 #include <cmath>
@@ -151,6 +152,15 @@ public:
         cv.wait(l, [&] { return used == 0 || used + n <= budget; });
         used += n;
     }
+    // As many as are free, up to `want`, and at least one: for a codec that
+    // can use several cores but should not wait for them.
+    u64 take_some(u64 want) {
+        std::unique_lock<std::mutex> l(m);
+        cv.wait(l, [&] { return used < budget; });
+        const u64 got = std::min(want, budget - used);
+        used += got;
+        return got;
+    }
     void release(u64 n) {
         { std::lock_guard<std::mutex> l(m); used -= n; }
         cv.notify_all();
@@ -197,7 +207,7 @@ MemoryGate xz_gate(xz_budget);
 // the sample decides it (xz_variant). The stream carries its own filter
 // parameters, so the decoder never needs to know which variant was chosen:
 // archives from before and after this change decode through the same code.
-Byte xz_compress(const u8 *d, size_t n, int threads, u32 pb, int concurrent = 1) {
+Byte xz_slow(const u8 *d, size_t n, int threads, u32 pb, int concurrent = 1) {
     lzma_options_lzma opt;
     if (lzma_lzma_preset(&opt, 9 | LZMA_PRESET_EXTREME))
         throw Error("xz: could not load the preset");
@@ -244,6 +254,138 @@ Byte xz_compress(const u8 *d, size_t n, int threads, u32 pb, int concurrent = 1)
     out.resize(out.size() - s.avail_out);
     lzma_end(&s);
     return out;
+}
+
+// --- xz, the fast encoder ---------------------------------------------------
+// liblzma's encoder finds its matches with a binary tree walked by one
+// thread, and that walk is the whole of xz -9e's pack time.  Fast LZMA2
+// (Conor McCarthy, vendored in src/fl2) builds the match table with a radix
+// sort that every core takes part in, and then writes plain LZMA2.  MEASURED
+// with eight threads and a dictionary covering the input, against xz -9e
+// with the same dictionary:
+//
+//                        xz -9e                 Fast LZMA2
+//   enwik8, 95 MiB       24 766 756   139 s     25 077 081   10 s   +1.25 %
+//   source tar, 72 MiB    9 671 372    75 s      9 787 335    9 s   +1.20 %
+//   mozilla, 49 MiB      13 376 240    40 s     13 395 410    4 s   +0.14 %
+//   dickens, 10 MiB       2 831 212    12 s      2 868 480    1 s   +1.32 %
+//   x-ray, 8 MiB          4 491 264     6 s      4 460 538    1 s   -0.68 %
+//
+// A percent for a tenth of the time is the trade mode `normal` exists to
+// make; `smal` and `ultra` run both encoders and keep the smaller stream,
+// which costs them a tenth more and wins where the radix table saw further
+// (the x-ray row).
+//
+// The format does not change.  What Fast LZMA2 writes is a raw LZMA2
+// stream; xz_fast() puts the .xz container around it by hand - stream
+// header, one block header, the CRC64 of the input, index, footer - so the
+// block is an ordinary .xz stream, named "xz9e" as before, and every hz
+// that reads xz reads it, the Python tool included.
+//
+// Its dictionary is also the piece its match finder indexes at once: input
+// beyond one dictionary is matched against only an overlap of the piece
+// before.  So the dictionary covers the block whenever memory lets it,
+// exactly as above; the radix table is four or five bytes a position, about
+// half of what liblzma's tree needs.
+constexpr size_t XZ_FAST_FROM = 4u << 20;    // below this liblzma is done in seconds, and smaller
+
+u64 fl2_needed(u64 dict) { return dict * 6 + (64ull << 20); }
+
+u32 fl2_dict(size_t n, int concurrent, u64 budget) {
+    u64 d = 1ull << FL2_DICTLOG_MIN;
+    while (d < (u64)n && d < DICT_CAP) d <<= 1;
+    const u64 per = (u64)std::max(1, concurrent);
+    while (d > DICT_FLOOR && fl2_needed(d) * per > budget) d >>= 1;
+    return (u32)d;
+}
+
+Byte xz_fast(const u8 *d, size_t n, int threads, u32 pb, int concurrent = 1) {
+    const u32 dict = fl2_dict(n, concurrent, xz_budget);
+    Hold memory(xz_gate, fl2_needed(std::min<u64>(dict, n)));
+
+    lzma_options_lzma opt;
+    if (lzma_lzma_preset(&opt, 9 | LZMA_PRESET_EXTREME))
+        throw Error("xz: could not load the preset");
+    opt.dict_size = dict;
+    opt.pb = pb;
+    lzma_filter filter[2] = {{LZMA_FILTER_LZMA2, &opt}, {LZMA_VLI_UNKNOWN, nullptr}};
+    // The block header leaves the compressed size out, so its own size is
+    // known before a byte is compressed and the stream is written in place.
+    lzma_block blk{};
+    blk.version = 0;
+    blk.check = LZMA_CHECK_CRC64;
+    blk.filters = filter;
+    blk.compressed_size = LZMA_VLI_UNKNOWN;
+    blk.uncompressed_size = n;
+    lzma_stream_flags flags{};
+    flags.version = 0;
+    flags.check = LZMA_CHECK_CRC64;
+    if (lzma_block_header_size(&blk) != LZMA_OK) throw Error("xz: could not size the block header");
+    const size_t head = LZMA_STREAM_HEADER_SIZE + blk.header_size;
+    const size_t bound = FL2_compressBound(n);
+    Byte out(head + bound + 4 + 8 + 64 + LZMA_STREAM_HEADER_SIZE);
+    if (lzma_stream_header_encode(&flags, out.data()) != LZMA_OK
+        || lzma_block_header_encode(&blk, out.data() + LZMA_STREAM_HEADER_SIZE) != LZMA_OK)
+        throw Error("xz: could not write the block header");
+
+    FL2_CCtx *cx = FL2_createCCtxMt((unsigned)std::max(1, threads));
+    if (!cx) throw Error("xz: out of memory");
+    size_t e = 0, body = 0;
+    auto set = [&](FL2_cParameter p, size_t v) { if (!FL2_isError(e)) e = FL2_CCtx_setParameter(cx, p, v); };
+    set(FL2_p_highCompression, 1);
+    set(FL2_p_compressionLevel, 10);
+    set(FL2_p_dictionarySize, dict);
+    set(FL2_p_posBits, pb);
+    set(FL2_p_doXXHash, 0);              // the container carries a CRC64 instead
+    set(FL2_p_omitProperties, 1);        // and the dictionary size, in the block header
+    if (!FL2_isError(e)) e = body = FL2_compressCCtx(cx, out.data() + head, bound, d, n, 0);
+    FL2_freeCCtx(cx);
+    if (FL2_isError(e)) throw Error(std::string("xz: ") + FL2_getErrorName(e));
+
+    size_t at = head + body;
+    while (at & 3) out[at++] = 0;        // block padding
+    const u64 crc = lzma_crc64(d, n, 0);
+    for (int i = 0; i < 8; i++) out[at++] = (u8)(crc >> (8 * i));
+
+    blk.compressed_size = body;
+    lzma_index *index = lzma_index_init(nullptr);
+    bool ok = index && lzma_index_append(index, nullptr, lzma_block_unpadded_size(&blk), n) == LZMA_OK
+              && lzma_index_buffer_encode(index, out.data(), &at, out.size() - LZMA_STREAM_HEADER_SIZE) == LZMA_OK;
+    if (ok) {
+        flags.backward_size = lzma_index_size(index);
+        ok = lzma_stream_footer_encode(&flags, out.data() + at) == LZMA_OK;
+    }
+    lzma_index_end(index, nullptr);
+    if (!ok) throw Error("xz: could not write the index");
+    out.resize(at + LZMA_STREAM_HEADER_SIZE);
+    return out;
+}
+
+// Which encoder writes the xz blocks: set once per pack, from the mode.
+enum { XZ_SLOW, XZ_FAST, XZ_BOTH };
+std::atomic<int> xz_engine{XZ_SLOW};
+
+int xz_engine_for(size_t n) { return n < XZ_FAST_FROM ? (int)XZ_SLOW : xz_engine.load(); }
+
+// How many cores an xz block can put to use.  The fast encoder gains almost
+// in step up to eight (MEASURED on 49 MiB: 16.8, 8.7, 4.8, 2.7 s at 1, 2, 4
+// and 8 threads, 2.0 s at 16) and needs a few megabytes a thread to cut.
+u64 xz_cores(size_t n) {
+    return xz_engine_for(n) == XZ_SLOW ? 1 : std::clamp<u64>(n >> 22, 1, 8);
+}
+
+Byte xz_compress(const u8 *d, size_t n, int threads, u32 pb, int concurrent = 1) {
+    const int engine = xz_engine_for(n);
+    if (engine == XZ_SLOW) return xz_slow(d, n, threads, pb, concurrent);
+    if (engine == XZ_FAST) return xz_fast(d, n, threads, pb, concurrent);
+    // Both, side by side: liblzma's one thread sets the time, and the fast
+    // encoder is done on the remaining cores long before it.
+    auto fast_asked = std::async(std::launch::async, [&] {
+        return xz_fast(d, n, std::max(1, threads - 1), pb, concurrent); });
+    Byte slow;
+    try { slow = xz_slow(d, n, threads, pb, concurrent); } catch (...) { fast_asked.wait(); throw; }
+    Byte fast = fast_asked.get();
+    return slow.size() <= fast.size() ? slow : fast;
 }
 
 Byte xz_decompress(const u8 *d, size_t n, u64 raw_len) {
@@ -1425,6 +1567,8 @@ void tsr_decompress_to(const u8 *d, size_t n, u64 raw_len, int threads, bool che
     } catch (...) { if (out.joinable()) out.join(); throw; }
 }
 
+void xz_set_engine(const std::string &e) { xz_engine = e == "fast" ? XZ_FAST : e == "both" ? XZ_BOTH : XZ_SLOW; }
+
 void set_job_limit(int jobs) { job_gate.resize((u64)std::max(1, jobs)); }
 
 bool is_mixer(const std::string &codec) { bool shards; return cm_named(codec, &shards) != nullptr; }
@@ -1437,9 +1581,17 @@ Byte compress(const std::string &codec, const u8 *d, size_t n, int threads,
     if (cm) return mixed;
     if (codec == "tsr")  return tsr_compress(d, n, threads, 0);
     if (codec == "wts")  return wts_compress(d, n, wts_pack_threads(threads));
+    if (codec == "xz9e" || codec == "xz9e-j0") {
+        // The threads asked for were the cores divided by the blocks, which
+        // left the last large block of a pack on one core beside twenty
+        // idle ones.  The block takes the places that are free instead.
+        // liblzma keeps what it was given: it threads only a block larger
+        // than its dictionary may be.
+        struct Places { u64 n; ~Places() { job_gate.release(n); } } got{job_gate.take_some(xz_cores(n))};
+        const int cores = xz_engine_for(n) == XZ_SLOW ? threads : (int)got.n;
+        return xz_compress(d, n, cores, codec == "xz9e" ? 2 : 0, concurrent);
+    }
     Hold place(job_gate, 1);
-    if (codec == "xz9e")    return xz_compress(d, n, threads, 2, concurrent);
-    if (codec == "xz9e-j0") return xz_compress(d, n, threads, 0, concurrent);
     if (codec == "nvlz") {
         // The GPU codec lives in hzgpu — a separate program, because the
         // Vulkan dependency must not get into nvz. A measurement
@@ -1493,7 +1645,6 @@ int wts_pack_threads(int threads) {
 std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int threads,
                          bool opaque, double *xz_margin, bool with_tensor, bool ask_tensor,
                          double cm_margin) {
-    (void)threads;
     if (n == 0) return "ra";
 
     // Sample eight spots spread through the block: blocks are sorted by
@@ -1568,10 +1719,15 @@ std::string choose_codec(const u8 *d, size_t n, bool with_cm, bool with_gpu, int
     // does not get to spend it on two percent of size, so xz is not asked.
     if (!opaque && !with_tensor) {
         const size_t pbn = std::min<size_t>(pn, 512u << 10);
-        const size_t a = xz_compress(probe.data(), pbn, 1, 2).size();
-        const size_t b0 = xz_compress(probe.data(), pbn, 1, 0).size();
+        const size_t a = xz_slow(probe.data(), pbn, 1, 2).size();
+        const size_t b0 = xz_slow(probe.data(), pbn, 1, 0).size();
         j0 = b0 < a;
-        xb = xz_compress(probe.data(), pn, 1, j0 ? 0 : 2).size();
+        // The sample is judged by the encoder that will write the block:
+        // the fast one is a percent behind liblzma and takes a tenth of
+        // its five seconds here, which was a quarter of a 72 MiB pack.
+        xb = (xz_engine == XZ_FAST && pn >= XZ_FAST_FROM
+                  ? xz_fast(probe.data(), pn, std::clamp(threads, 1, 4), j0 ? 0 : 2)
+                  : xz_slow(probe.data(), pn, 1, j0 ? 0 : 2)).size();
     }
     const size_t zb = zstd_asked.get();
     // Reference the expensive codecs must beat. With xz skipped (opaque
@@ -1744,8 +1900,8 @@ std::string xz_variant(const u8 *d, size_t n) {
     // taken from the middle to avoid file headers at the start of the block.
     const size_t pn = std::min<size_t>(n, 1u << 20);
     const size_t start = (n - pn) / 2;
-    size_t a = xz_compress(d + start, pn, 1, 2).size();
-    size_t b = xz_compress(d + start, pn, 1, 0).size();
+    size_t a = xz_slow(d + start, pn, 1, 2).size();
+    size_t b = xz_slow(d + start, pn, 1, 0).size();
     return b < a ? "xz9e-j0" : "xz9e";
 }
 

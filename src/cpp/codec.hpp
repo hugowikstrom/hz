@@ -40,6 +40,11 @@ void set_job_limit(int jobs);
 // Is this one of the context mixers, whose blocks are cut into shards?
 bool is_mixer(const std::string &codec);
 
+// Which encoder writes xz blocks: "slow" is liblzma at -9e, "fast" is Fast
+// LZMA2 on every core, "both" keeps the smaller of the two.  The streams
+// are .xz either way; see xz_fast() in codec.cpp.
+void xz_set_engine(const std::string &engine);
+
 // Which xz variant suits the data? See the comment at `pb` in codec.cpp.
 std::string xz_variant(const u8 *d, size_t n);
 

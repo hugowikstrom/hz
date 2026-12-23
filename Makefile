@@ -83,7 +83,15 @@ src/cpp/argus_isa.o: src/cpp/argus_isa.c
 AGOBJ = src/cpp/cwrap_argus_base.o src/cpp/argus_isa.o \
         $(if $(DV_HAVE_V3),src/cpp/cwrap_argus_v3.o,)
 
-src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o $(DVOBJ) $(AGOBJ)
+# Fast LZMA2, the encoder half only: hz reads LZMA2 through liblzma.  Vendored
+# unchanged (src/fl2/README); its own warnings are its own.
+FL2SRC = dict_buffer fl2_common fl2_compress fl2_pool fl2_threading lzma2_enc \
+         radix_bitpack radix_mf radix_struct range_enc util xxhash
+FL2OBJ = $(FL2SRC:%=src/fl2/%.o)
+src/fl2/%.o: src/fl2/%.c $(wildcard src/fl2/*.h)
+	$(CC) -O3 -w -c $< -o $@
+
+src/hz: $(CPPOBJ) src/cpp/cwrap_hzcm.o src/cpp/cwrap_hzjpg.o $(DVOBJ) $(AGOBJ) $(FL2OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lzstd -llzma -lz -lpthread
 
 src/hzjpg: src/hzjpg.c
@@ -147,7 +155,7 @@ dist:
 	@ls -l dist/hz-$(VERSION).tar.gz
 
 clean:
-	rm -f src/hzjpg src/hzcm src/hzgpu src/hz src/cpp/*.o src/cpp/*.d $(SPV)
+	rm -f src/hzjpg src/hzcm src/hzgpu src/hz src/cpp/*.o src/cpp/*.d src/fl2/*.o $(SPV)
 	rm -rf dist .bygg-enfil
 
 

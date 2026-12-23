@@ -1113,6 +1113,41 @@ if ( cd "$pw/mm" && TMPDIR="$pw/it's" "$hz" cf - priv | TMPDIR="$pw/it's" "$hz" 
 then pass "scratch space with an apostrophe in its name is used and cleared"
 else fail "scratch space with an apostrophe in its name was left behind"; fi
 
+# --- the fast xz encoder -----------------------------------------------------
+# Mode `normal` writes its xz blocks with Fast LZMA2 inside a container hz
+# builds by hand.  The block must be an .xz stream like any other: the
+# portable tool reads it through Python's lzma, which knows nothing of how
+# it was made.  HZ_XZ picks the encoder; "both" may never lose to either.
+printf '\nThe fast xz encoder\n'
+fx="$bits/fastxz"; mkdir -p "$fx/t"
+python3 - "$fx/t/text.txt" <<'PY'
+import random, sys
+r = random.Random(7)
+words = ["".join(r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(r.randint(2, 9))) for _ in range(4000)]
+with open(sys.argv[1], "w") as f:
+    n = 0
+    while n < 6 << 20:
+        line = " ".join(r.choice(words) for _ in range(r.randint(4, 14))) + "\n"
+        f.write(line); n += len(line)
+PY
+ok=1
+for e in slow fast both; do
+    HZ_XZ=$e "$hz" pack "$fx/t" "$fx/$e.hz" --codec xz9e -q && "$hz" unpack "$fx/$e.hz" "$fx/$e.ut" -q \
+        && cmp -s "$fx/t/text.txt" "$fx/$e.ut/t/text.txt" || ok=0
+done
+sl=$(stat -c%s "$fx/slow.hz"); fa=$(stat -c%s "$fx/fast.hz"); bo=$(stat -c%s "$fx/both.hz")
+if [ $ok = 1 ] && ! same_block "$fx/slow.hz" "$fx/fast.hz" && [ "$bo" -le "$sl" ] && [ "$bo" -le "$fa" ] \
+   && [ "$fa" -lt $(( sl + sl / 20 )) ]
+then pass "fast xz: both encoders restore the block, the fast one within 5 %, and 'both' keeps the smaller"
+else fail "fast xz: an encoder lost data or 'both' kept the larger stream ($sl, $fa, $bo)"; fi
+mkdir -p "$fx/py"
+if HZ_XZ=fast "$hz" pack "$fx/t" "$fx/p.hz" --portable -q && HZ_XZ=slow "$hz" pack "$fx/t" "$fx/ps.hz" --portable -q \
+   && ! same_block "$fx/p.hz" "$fx/ps.hz" && "$hz" list "$fx/p.hz" | grep -q 'xz9e' \
+   && $py xf "$fx/p.hz" -C "$fx/py" && cmp -s "$fx/t/text.txt" "$fx/py/t/text.txt" \
+   && "$hz" pack "$fx/t" "$fx/n.hz" -q && "$hz" -t "$fx/n.hz" > /dev/null
+then pass "fast xz: the block is an ordinary .xz stream - the portable tool reads it"
+else fail "fast xz: the portable tool could not read a block the fast encoder wrote"; fi
+
 printf '\n'
 if [ "$failed" -eq 0 ]; then printf 'Everything passed.\n\n'; else printf '%d tests failed.\n\n' "$failed"; fi
 exit $((failed > 0))
