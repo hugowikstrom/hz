@@ -1074,6 +1074,41 @@ done
 if [ "$refused" = 7 ]
 then pass "hostile archives: seven ways to write outside the target, refused by hz and by the portable tool, nothing written"
 else fail "hostile archives: an archive wrote outside its target ($refused of 7 refused)"; fi
+# What Windows reads as a way out and Linux as a name: '\' and ':' in a
+# component, a trailing dot, a device, and two names that differ in case
+# only - one of them a link.  hz.exe refuses them; here they are refused
+# when HZ_WIN_NAMES asks, and are ordinary names when it does not.
+python3 - "$root/portable" "$pw" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import hzpy
+pw = sys.argv[2]
+real = hzpy.write_register
+def craft(name, old, new, link=None):
+    def w(reg):
+        for e in reg["entries"]:
+            if e["path"] == old: e["path"] = new
+            if link and e["path"] == "sub" and e["kind"] == "d":
+                e["path"], e["kind"], e["target"] = link, "l", os.path.join(pw, "deep")
+        return real(reg)
+    hzpy.write_register = w
+    hzpy.pack(os.path.join(pw, "src", "a"), os.path.join(pw, name), quiet=True)
+    hzpy.write_register = real
+craft("w1.hz", "x.txt", "..\\..\\escaped.txt"); craft("w2.hz", "x.txt", "C:escaped.txt")
+craft("w3.hz", "x.txt", "x.txt."); craft("w4.hz", "x.txt", "nul.txt"); craft("w5.hz", "sub/y.txt", "sub/COM1")
+craft("w6.hz", "sub/y.txt", "SUB/y.txt", link="sub"); craft("w7.hz", "sub/y.txt", "ÅSUB/y.txt", link="åsub")
+craft("w8.hz", "sub/y.txt", "LONGLI~1/y.txt", link="longlinkname")
+PY
+refused=0; taken=0
+for k in 1 2 3 4 5 6 7 8; do
+    rm -rf "$pw/deep"; mkdir -p "$pw/deep/target"
+    if ! HZ_WIN_NAMES=1 "$hz" unpack "$pw/w$k.hz" "$pw/deep/target" -q 2>/dev/null \
+       && [ -z "$(find "$pw/deep" -type f -o -type l)" ]; then refused=$((refused+1)); fi
+    if [ "$k" -le 5 ] && "$hz" unpack "$pw/w$k.hz" "$pw/deep/target" -q 2>/dev/null; then taken=$((taken+1)); fi
+done
+if [ "$refused" = 8 ] && [ "$taken" = 5 ]
+then pass "the Windows name rules: eight ways out that only Windows has, refused under HZ_WIN_NAMES=1; plain names without it"
+else fail "the Windows name rules: $refused of 8 refused under HZ_WIN_NAMES=1, $taken of 5 taken without it"; fi
 # Members keep the mode and time of the directory they were, not of the
 # link they were packed through; -d asks before it writes over a member;
 # tf and xvf name what was picked, and a name that is not there is an error.

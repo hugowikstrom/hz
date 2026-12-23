@@ -29,6 +29,7 @@
 #include "json.hpp"
 #include "transform.hpp"
 #include "os.hpp"
+#include "names.hpp"
 #include <cstring>
 #include <algorithm>
 #include <future>
@@ -1111,6 +1112,8 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         }
         if (i < target.size()) built += target[i];
     }
+    const bool win = windows_names();
+    auto known = [&](const std::string &p) { return win ? windows_fold(p) : p; };
     // The register is somebody else's bytes, and it says where files go.
     // A name is taken only if it stays below the target: not absolute, no
     // ".." in it, and not underneath something the same archive creates as
@@ -1134,18 +1137,26 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         };
         if (!reg.flat && reg.root != "." && (reg.root.empty() || reg.root.find('/') != std::string::npos || !below(reg.root)))
             throw Error("the archive names a root outside the target");
+        // On Windows a name has more spellings than one, and more ways
+        // out: names.hpp has the rules.  A name is then known by its fold.
+        if (win && !reg.flat && reg.root != "." && windows_refuses(reg.root))
+            throw Error(reg.root + ": " + windows_refuses(reg.root));
         // And a name is taken once.  A link and a file of one name is a
         // file written to wherever the link points.
         std::set<std::string> links, seen;
         for (const Entry &q : reg.entries) {
             if (!below(q.path)) throw Error(q.path + ": the archive names a path outside the target");
+            if (win && windows_refuses(q.path)) throw Error(q.path + ": " + windows_refuses(q.path));
             if (q.path.empty() && q.kind != Kind::Dir) throw Error("the archive's root is not a directory");
-            if (!seen.insert(q.path).second) throw Error(q.path + ": the archive names it twice");
-            if (q.kind == Kind::Link) links.insert(q.path);
+            if (!seen.insert(known(q.path)).second) throw Error(q.path + ": the archive names it twice");
+            if (q.kind == Kind::Link) links.insert(known(q.path));
         }
-        if (!links.empty()) for (const Entry &q : reg.entries)
+        if (!links.empty()) for (const Entry &q : reg.entries) {
             for (size_t cut = q.path.find('/'); cut != std::string::npos; cut = q.path.find('/', cut + 1))
-                if (links.count(q.path.substr(0, cut))) throw Error(q.path + ": the archive writes through its own link");
+                if (links.count(known(q.path.substr(0, cut)))) throw Error(q.path + ": the archive writes through its own link");
+            if (win && windows_short_name(q.path))
+                throw Error(q.path + ": could be the short name of a link the archive creates");
+        }
         for (const Object &ob : reg.objects) {
             if (ob.blk >= reg.blocks.size() || (!ob.transform.empty() && ob.rblk >= reg.blocks.size()))
                 throw Error("the register names a block that is not there");
@@ -1213,11 +1224,11 @@ void unpack(const std::string &archive, const std::string &target, const PackOpt
         for (const Entry &e : reg.entries) {
             const std::string s = wanted(e) ? place(e) : "";
             if (s.empty()) continue;
-            auto was = placed.find(s);
+            auto was = placed.find(known(s));
             if (was != placed.end() && !(was->second == Kind::Dir && e.kind == Kind::Dir))
                 throw Error(s + ": two members land on this name with the components taken off");
-            placed[s] = e.kind;
-            if (e.kind == Kind::Link) links.insert(s);
+            placed[known(s)] = e.kind;
+            if (e.kind == Kind::Link) links.insert(known(s));
         }
         if (!links.empty()) for (const auto &pl : placed)
             for (size_t cut = pl.first.find('/', target.size() + 1); cut != std::string::npos; cut = pl.first.find('/', cut + 1))
