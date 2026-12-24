@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Row keys are measurement identifiers stored in results/*.json — frozen.
 ORDER = ['tar (okomprimerad)', 'tar.gz -6', 'tar.gz -9 (pigz)', 'tar.bz2 -9',
          'tar.zst -3 (dagens)', 'tar.zst -19 --long', 'tar.zst -22 --ultra',
-         'tar.xz -9e', 'nvz snabb', 'nvz utan knep', 'nvz normal',
+         'tar.xz -9e', '7z -mx=9', 'nvz snabb', 'nvz utan knep', 'nvz normal',
          'nvz liten']
 # Display names per language. The Swedish keys stay as the identifiers.
 # The tool was renamed nvz -> hz on 2026-11-19; the row keys are frozen
@@ -28,7 +28,7 @@ ORDER = ['tar (okomprimerad)', 'tar.gz -6', 'tar.gz -9 (pigz)', 'tar.bz2 -9',
 ROW_EN = {'tar (okomprimerad)': 'tar (uncompressed)',
           'tar.zst -3 (dagens)': 'tar.zst -3 (the baseline)',
           'nvz snabb': 'hz fast', 'nvz normal': 'hz normal',
-          'nvz utan knep': 'hz, tricks off', 'nvz liten': 'hz small'}
+          'nvz utan knep': 'hz, tricks off', 'nvz liten': 'hz smal'}
 ROW_SV = {'nvz snabb': 'hz snabb', 'nvz normal': 'hz normal',
           'nvz utan knep': 'hz utan knep', 'nvz liten': 'hz liten'}
 CORPUS_SV = {'kod': 'Programkod', 'png': 'Bilder (PNG)', 'foto': 'Foton (JPEG)',

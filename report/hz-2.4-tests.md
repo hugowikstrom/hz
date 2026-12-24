@@ -13,7 +13,7 @@ and compared with its source bit for bit.*
 | `normal` in 2.4 against 2.3.2 | packs 6 to 47 times faster where xz does the work on text, for 0.5 to 2.1 % more bytes; PNG 0.5 % and the archive corpus 6.9 % smaller |
 | six language models, 12.3 GB, `fast`, `normal` and `smal` | `normal` 5.0 % under the best of gzip, zstd and xz, packed in 3 to 43 s a model where they take 23 to 926 |
 | programs, 270 files from `/usr/bin` | 2.9 % under 2.3.2 with the x86 filter, in 25 s against 184 |
-| smaller and faster than the best established packer | on six corpora of nine |
+| smaller and faster than the best of gzip, bzip2, zstd and xz | on six corpora of nine; on three of nine when 7-Zip joins the field |
 | archives written by 2.4 | unpack identically with 2.0 and 2.3.2, and the portable tool reads their xz blocks |
 | the three review flaws, `tests/flaws.sh` | remain fixed |
 | random trees, `tests/random-trees.py 30`, all four modes drawn | 30 of 30 bit-exact |

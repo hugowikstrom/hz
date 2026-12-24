@@ -32,7 +32,10 @@ time on the same machine), hZ is **both smaller and faster on six of nine
 corpora** — PNG −10.7 % and 16 % faster than `zstd -22`, Silesia −17.2 %
 and 35 % faster than `xz -9e`, logs −60.7 % and 50 % faster than
 `xz -9e`. On source code it is 22 % smaller in 7 % more time, or 0.7 %
-larger in a sixth of the time; gif and film are already compressed. The full
+larger in a sixth of the time; gif and film are already compressed. With
+7-Zip (`7z -mx=9`) added to that field the count is **three of nine**: it
+is the harder opponent on time, though never both smaller and faster
+than hZ ([below](#smaller-and-faster-six-of-nine-corpora)). The full
 evaluation, with every number regenerable from `results/*.json`:
 
 * **[report/broad-evaluation.md](report/broad-evaluation.md)** — the full
@@ -1051,10 +1054,11 @@ never edit them by hand.
 | tar.zst -19 --long | 9.57 | 6.88× | −26.2 % | 32 s | 0 s | yes |
 | tar.zst -22 --ultra | 9.46 | 6.96× | −27.0 % | 60 s | 0 s | yes |
 | tar.xz -9e | 9.22 | 7.14× | −28.9 % | 48 s | 1 s | yes |
+| 7z -mx=9 | 9.22 | 7.14× | −28.9 % | 23 s | 1 s | yes |
 | **hz fast** | 12.75 | 5.17× | −1.7 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 9.19 | 7.17× | −29.1 % | 47 s | 1 s | yes |
 | **hz normal** | 9.28 | 7.09× | −28.4 % | 8 s | 5 s | yes |
-| **hz small** | **7.18** | 9.17× | −44.6 % | 51 s | 48 s | yes |
+| **hz smal** | **7.18** | 9.17× | −44.6 % | 51 s | 48 s | yes |
 
 ### Images (PNG) — 435.7 MiB in 4 634 files
 
@@ -1068,10 +1072,11 @@ never edit them by hand.
 | tar.zst -19 --long | 256.86 | 1.70× | −30.0 % | 38 s | 1 s | yes |
 | tar.zst -22 --ultra | 249.82 | 1.74× | −31.9 % | 144 s | 1 s | yes |
 | tar.xz -9e | 272.44 | 1.60× | −25.8 % | 113 s | 5 s | yes |
+| 7z -mx=9 | 249.01 | 1.75× | −32.1 % | 31 s | 6 s | yes |
 | **hz fast** | 283.61 | 1.54× | −22.7 % | 2 s | 1 s | yes |
 | **hz, tricks off** | 261.00 | 1.67× | −28.9 % | 42 s | 1 s | yes |
 | **hz normal** | 223.19 | 1.95× | −39.2 % | 121 s | 11 s | yes |
-| **hz small** | **214.67** | 2.03× | −41.5 % | 266 s | 11 s | yes |
+| **hz smal** | **214.67** | 2.03× | −41.5 % | 266 s | 11 s | yes |
 
 ### Photos (JPEG) — 25.1 MiB in 517 files
 
@@ -1085,10 +1090,11 @@ never edit them by hand.
 | tar.zst -19 --long | 24.92 | 1.01× | −0.5 % | 10 s | 0 s | yes |
 | tar.zst -22 --ultra | 24.91 | 1.01× | −0.5 % | 7 s | 0 s | yes |
 | tar.xz -9e | 25.01 | 1.00× | −0.1 % | 12 s | 1 s | yes |
+| 7z -mx=9 | 24.95 | 1.01× | −0.3 % | 3 s | 0 s | yes |
 | **hz fast** | 25.10 | 1.00× | +0.3 % | 0 s | 0 s | yes |
 | **hz, tricks off** | 25.06 | 1.00× | +0.1 % | 3 s | 0 s | yes |
 | **hz normal** | 22.36 | 1.12× | −10.7 % | 3 s | 1 s | yes |
-| **hz small** | **22.35** | 1.12× | −10.7 % | 4 s | 2 s | yes |
+| **hz smal** | **22.35** | 1.12× | −10.7 % | 4 s | 2 s | yes |
 
 ### Images (GIF) — 13.1 MiB in 12 files
 
@@ -1102,10 +1108,11 @@ never edit them by hand.
 | tar.zst -19 --long | 3.55 | 3.69× | −72.9 % | 1 s | 0 s | yes |
 | tar.zst -22 --ultra | **3.55** | 3.69× | −72.9 % | 1 s | 0 s | yes |
 | tar.xz -9e | 3.55 | 3.68× | −72.9 % | 3 s | 0 s | yes |
+| 7z -mx=9 | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 | **hz fast** | 3.55 | 3.68× | −72.9 % | 0 s | 0 s | yes |
 | **hz, tricks off** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 | **hz normal** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
-| **hz small** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
+| **hz smal** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 
 ### Film (h264/VP9) — 529.2 MiB in 72 files
 
@@ -1119,10 +1126,11 @@ never edit them by hand.
 | tar.zst -19 --long | 513.60 | 1.03× | −1.4 % | 54 s | 0 s | yes |
 | tar.zst -22 --ultra | **513.57** | 1.03× | −1.4 % | 253 s | 0 s | yes |
 | tar.xz -9e | 518.87 | 1.02× | −0.3 % | 149 s | 5 s | yes |
+| 7z -mx=9 | 514.51 | 1.03× | −1.2 % | 37 s | 4 s | yes |
 | **hz fast** | 524.12 | 1.01× | +0.7 % | 3 s | 2 s | yes |
 | **hz, tricks off** | 513.61 | 1.03× | −1.4 % | 56 s | 2 s | yes |
 | **hz normal** | 513.62 | 1.03× | −1.4 % | 57 s | 1 s | yes |
-| **hz small** | 513.62 | 1.03× | −1.4 % | 67 s | 3 s | yes |
+| **hz smal** | 513.62 | 1.03× | −1.4 % | 67 s | 3 s | yes |
 
 ### Archives (zip/tar.gz) — 1 242.7 MiB in 47 files
 
@@ -1136,10 +1144,11 @@ never edit them by hand.
 | tar.zst -19 --long | 1,120.47 | 1.11× | −8.5 % | 95 s | 1 s | yes |
 | tar.zst -22 --ultra | 1,086.81 | 1.14× | −11.3 % | 365 s | 3 s | yes |
 | tar.xz -9e | 1,112.55 | 1.12× | −9.1 % | 261 s | 8 s | yes |
+| 7z -mx=9 | 1,084.51 | 1.15× | −11.4 % | 57 s | 12 s | yes |
 | **hz fast** | 1,179.92 | 1.05× | −3.6 % | 8 s | 6 s | yes |
 | **hz, tricks off** | 1,225.33 | 1.01× | +0.1 % | 10 s | 6 s | yes |
 | **hz normal** | 1,082.83 | 1.15× | −11.6 % | 107 s | 50 s | yes |
-| **hz small** | **1,082.45** | 1.15× | −11.6 % | 1197 s | 48 s | yes |
+| **hz smal** | **1,082.45** | 1.15× | −11.6 % | 1197 s | 48 s | yes |
 
 ### Log files — 1 039.6 MiB in 36 files
 
@@ -1153,10 +1162,11 @@ never edit them by hand.
 | tar.zst -19 --long | 50.62 | 20.54× | −43.6 % | 212 s | 1 s | yes |
 | tar.zst -22 --ultra | 50.57 | 20.56× | −43.7 % | 3809 s | 2 s | yes |
 | tar.xz -9e | 40.75 | 25.51× | −54.6 % | 1322 s | 2 s | yes |
+| 7z -mx=9 | 54.39 | 19.11× | −39.4 % | 115 s | 2 s | yes |
 | **hz fast** | 89.79 | 11.58× | +0.0 % | 8 s | 7 s | yes |
 | **hz, tricks off** | 40.66 | 25.57× | −54.7 % | 7400 s | 12 s | yes |
 | **hz normal** | 41.50 | 25.05× | −53.8 % | 122 s | 7 s | yes |
-| **hz small** | **16.01** | 64.92× | −82.2 % | 659 s | 648 s | yes |
+| **hz smal** | **16.01** | 64.92× | −82.2 % | 659 s | 648 s | yes |
 
 ### Mixed project tree (symbios-3d) — 1 814.4 MiB in 15 139 files
 
@@ -1172,7 +1182,7 @@ never edit them by hand.
 | tar.xz -9e | 297.54 | 6.10× | −34.3 % | 289 s | 5 s | yes |
 | **hz fast** | 407.37 | 4.45× | −10.0 % | 14 s | 4 s | yes |
 | **hz normal** | 282.25 | 6.43× | −37.7 % | 315 s | 8 s | yes |
-| **hz small** | **279.10** | 6.50× | −38.4 % | 325 s | 207 s | yes |
+| **hz smal** | **279.10** | 6.50× | −38.4 % | 325 s | 207 s | yes |
 
 ### Silesia (standard corpus) — 202.1 MiB in 12 files
 
@@ -1186,10 +1196,11 @@ never edit them by hand.
 | tar.zst -19 --long | 50.17 | 4.03× | −20.6 % | 62 s | 0 s | yes |
 | tar.zst -22 --ultra | 49.82 | 4.06× | −21.1 % | 175 s | 0 s | yes |
 | tar.xz -9e | 46.17 | 4.38× | −26.9 % | 154 s | 3 s | yes |
+| 7z -mx=9 | 46.43 | 4.35× | −26.5 % | 78 s | 3 s | yes |
 | **hz fast** | 63.17 | 3.20× | +0.0 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 46.14 | 4.38× | −26.9 % | 93 s | 3 s | yes |
 | **hz normal** | 46.39 | 4.36× | −26.5 % | 13 s | 2 s | yes |
-| **hz small** | **38.21** | 5.29× | −39.5 % | 101 s | 98 s | yes |
+| **hz smal** | **38.21** | 5.29× | −39.5 % | 101 s | 98 s | yes |
 
 ### enwik8 (standard corpus) — 95.4 MiB in 1 files
 
@@ -1203,10 +1214,11 @@ never edit them by hand.
 | tar.zst -19 --long | 25.17 | 3.79× | −25.5 % | 61 s | 0 s | yes |
 | tar.zst -22 --ultra | 24.10 | 3.96× | −28.7 % | 117 s | 0 s | yes |
 | tar.xz -9e | 23.68 | 4.03× | −29.9 % | 118 s | 1 s | yes |
+| 7z -mx=9 | 23.65 | 4.03× | −30.0 % | 83 s | 1 s | yes |
 | **hz fast** | 33.80 | 2.82× | +0.0 % | 1 s | 1 s | yes |
 | **hz, tricks off** | 23.59 | 4.04× | −30.2 % | 124 s | 2 s | yes |
 | **hz normal** | 23.88 | 3.99× | −29.4 % | 11 s | 2 s | yes |
-| **hz small** | **20.51** | 4.65× | −39.3 % | 104 s | 55 s | yes |
+| **hz smal** | **20.51** | 4.65× | −39.3 % | 104 s | 55 s | yes |
 
 <!-- SLUT TABELLER -->
 
@@ -1242,6 +1254,17 @@ fast encoder it is 0.66 % *larger* and done in 8 seconds, and `smal` is
 and either mode beats it by a wide margin on one. Silesia is the same
 story with a better end: `normal` 0.48 % over xz in 13 s instead of
 154, and `smal` 17 % under in two thirds of the time.
+
+**With 7-Zip in the field the count is three of nine**
+(`python3 experiment/dominance.py --with-7z`): photos, logs and
+Silesia. 7-Zip makes the smallest established archive on source code,
+PNG, archives and enwik8, and makes it 1.4 to 6 times faster than the
+tool it replaces there, because its LZMA2 runs on more than one core.
+hZ still has the smaller archive on all four (22 %, 14 %, 0.2 % and
+13 % in `smal`) but not in less time. The other way round, 7-Zip is
+never both smaller and faster than an hZ mode on any corpus: `normal`
+is within 1 % of it on source code and enwik8 in a third and an eighth
+of its time, and smaller and six times faster on Silesia.
 
 gif and film have next to nothing to win: both are already
 entropy-coded (0.02 % and 0.01 % from the best). The 8 MiB shards still

@@ -5,6 +5,7 @@
     python3 experiment/dominance.py [corpus...]
     python3 experiment/dominance.py --markdown   # the project page's table
     python3 experiment/dominance.py --html       # the figure, for a 2x screenshot
+    python3 experiment/dominance.py --with-7z    # 7-Zip joins the established field
 
 The report's tables compare size and time separately. The harder question
 was raised on 2026-11-18: better than the established tools, everywhere —
@@ -35,8 +36,13 @@ MODES = {'snabb': 'fast', 'normal': 'normal', 'liten': 'smal'}
 OPPONENTS = {'tar.xz -9e': '`xz -9e`', 'tar.zst -22 --ultra': '`zstd -22`',
              'tar.zst -19 --long': '`zstd -19`', 'tar.bz2 -9': '`bzip2 -9`',
              'tar.gz -6': '`gzip -6`', 'tar.gz -9 (pigz)': '`pigz -9`',
-             'tar.zst -3 (dagens)': '`zstd -3`', 'tar (okomprimerad)': '`tar`'}
+             'tar.zst -3 (dagens)': '`zstd -3`', '7z -mx=9': '`7z -mx=9`', 'tar (okomprimerad)': '`tar`'}
 MIB = 1024 * 1024
+# The field is the tar pipeline's four - gzip, bzip2, zstd, xz - as it has
+# been since the question was put. 7-Zip was measured on 2026-12-23 and is
+# a harder opponent on time; --with-7z lets it in, and the report gives
+# both counts.
+WITH_7Z = '--with-7z' in sys.argv[1:]
 
 
 def rows(chosen):
@@ -46,7 +52,8 @@ def rows(chosen):
         if not f.exists():
             continue
         m = json.loads(f.read_text())['matningar']
-        established = {n: v for n, v in m.items() if not n.startswith('nvz')}
+        established = {n: v for n, v in m.items()
+                       if not n.startswith('nvz') and (WITH_7Z or not n.startswith('7z'))}
         nvz = {n: v for n, v in m.items() if n.startswith('nvz') and n != 'nvz utan knep'}
         if not established or not nvz:
             continue
@@ -186,7 +193,8 @@ def main():
         if not f.exists():
             continue
         m = json.loads(f.read_text())['matningar']
-        established = {n: v for n, v in m.items() if not n.startswith('nvz')}
+        established = {n: v for n, v in m.items()
+                       if not n.startswith('nvz') and (WITH_7Z or not n.startswith('7z'))}
         nvz = {n: v for n, v in m.items() if n.startswith('nvz') and n != 'nvz utan knep'}
         if not established or not nvz:
             continue

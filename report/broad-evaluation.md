@@ -15,7 +15,7 @@ corpora.**
 *2026-11-16 · Ryzen AI 9 HX 470 (24 threads), 28 GiB RAM, NVMe ·
 source code, measurement data, and this report: <https://github.com/hugowikstrom/hz> ·
 every figure is generated from `results/*.json` and can be reproduced per appendix A ·
-last revised 2026-12-22 for hz 2.3: four modes and a new default, section 4.11 added; before that for 2.1: mode `liten` measured again on all nine corpora, sections 4.7 to 4.10 added; the thread sweep of 3.10 and the analyses of section 4.1 to 4.6 are those of 2.0*
+last revised 2026-12-24 for hz 2.4: `normal` measured again on all nine corpora, 7-Zip measured on the same corpora and added to the tables of section 3, dominance counted with and without it (3.9), section 4.12 added; before that 2026-12-22 for hz 2.3: four modes and a new default, section 4.11 added; before that for 2.1: mode `liten` measured again on all nine corpora, sections 4.7 to 4.10 added; the thread sweep of 3.10 and the analyses of section 4.1 to 4.6 are those of 2.0*
 
 ## Abstract
 
@@ -58,6 +58,16 @@ text actually grows. H1 thus stands with one known, quantified
 counterexample — archives-of-archives against LZMA2-extreme — and none
 elsewhere.
 
+**With hz 2.4 (2026-12-24)** mode `normal` writes its LZMA2 on every
+core and packs text six to forty-seven times faster than 2.3.2 did, for
+0.5 to 2.1 % more bytes; and 7-Zip (`7z a -mx=9`) has been measured on
+the nine corpora beside the tar pipeline's tools. It is the harder
+opponent on time: hz is smaller *and* faster than the best of gzip,
+bzip2, zstd and xz on six corpora of nine, and on three of nine when
+7-Zip joins them (3.9). Against 7-Zip itself mode `normal` is at most
+0.9 % larger (source code and enwik8, in a third and an eighth of the
+time) and up to 24 % smaller (4.12).
+
 ## 1. Introduction
 
 A conventional archiving pipeline (`tar | zstd`) treats the tree as an
@@ -86,6 +96,10 @@ xz (−9e). Their threading differs by construction and is stated here
 because the tables cannot show it: gzip and bzip2 have no parallel mode,
 `pigz` is the parallel deflate and is given all 24 threads, zstd and xz are
 run with `-T0`. What `-T0` yields in practice is measured in 3.10.
+7-Zip 26.00 (`7z a -t7z -mx=9`, a solid archive of the tree, its own
+threading) was added on 2026-12-23 as an eighth configuration; it is not
+part of the tar pipeline and the dominance count of 3.9 is given both
+with and without it.
 `tar | zstd −3` is labelled *current* and serves as the baseline,
 as it matches the machine's existing archival script. hz is measured in
 modes `snabb` ("fast": zstd −3, no transforms), `normal` (transforms, codec
@@ -173,15 +187,15 @@ corpus. Negative values denote smaller archives.
 
 | corpus | raw MiB | current MiB | best classical MiB | best hz MiB | vs. current | vs. best classical | pack time hz/classical |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Source code | 66 | 13.0 | 9.2 (xz -9e) | 7.2 (liten) | −44.6 % | −22.2 % | 90 / 48 s |
-| Images (PNG) | 436 | 367.0 | 249.8 (zst -22) | 214.7 (liten) | −41.5 % | −14.1 % | 266 / 144 s |
+| Source code | 66 | 13.0 | 9.2 (7z -mx=9) | 7.2 (liten) | −44.6 % | −22.1 % | 51 / 23 s |
+| Images (PNG) | 436 | 367.0 | 249.0 (7z -mx=9) | 214.7 (liten) | −41.5 % | −13.8 % | 266 / 31 s |
 | Photos (JPEG) | 25 | 25.0 | 24.9 (zst -22) | 22.4 (liten) | −10.7 % | −10.3 % | 4 / 7 s |
 | Images (GIF) | 13 | 13.1 | 3.5 (zst -22) | 3.5 (snabb) | −72.9 % | +0.0 % | 0 / 1 s |
-| Video (h264 and VP9) | 529 | 520.7 | 513.6 (zst -22) | 513.6 (normal) | −1.4 % | +0.0 % | 56 / 253 s |
-| Archives (zip and tar.gz) | 1,243 | 1,224.6 | 1,086.8 (zst -22) | 1,082.5 (liten) | −11.6 % | −0.4 % | 1197 / 365 s |
+| Video (h264 and VP9) | 529 | 520.7 | 513.6 (zst -22) | 513.6 (normal) | −1.4 % | +0.0 % | 57 / 253 s |
+| Archives (zip and tar.gz) | 1,243 | 1,224.6 | 1,084.5 (7z -mx=9) | 1,082.5 (liten) | −11.6 % | −0.2 % | 1197 / 57 s |
 | Log files | 1,040 | 89.8 | 40.7 (xz -9e) | 16.0 (liten) | −82.2 % | −60.7 % | 659 / 1322 s |
-| Silesia (archive level) | 202 | 63.1 | 46.2 (xz -9e) | 38.2 (liten) | −39.5 % | −17.2 % | 164 / 154 s |
-| enwik8 (archive level) | 95 | 33.8 | 23.7 (xz -9e) | 20.5 (liten) | −39.3 % | −13.4 % | 104 / 118 s |
+| Silesia (archive level) | 202 | 63.1 | 46.2 (xz -9e) | 38.2 (liten) | −39.5 % | −17.2 % | 101 / 154 s |
+| enwik8 (archive level) | 95 | 33.8 | 23.7 (7z -mx=9) | 20.5 (liten) | −39.3 % | −13.3 % | 104 / 83 s |
 
 <!-- SLUT ÖVERSIKT -->
 
@@ -209,9 +223,10 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 | tar.zst -19 --long | 9.6 | 256.9 | 24.9 | 3.5 | 513.6 | 1,120.5 | 50.6 | 50.2 | 25.2 |
 | tar.zst -22 --ultra | 9.5 | 249.8 | 24.9 | **3.5** | **513.6** | 1,086.8 | 50.6 | 49.8 | 24.1 |
 | tar.xz -9e | 9.2 | 272.4 | 25.0 | 3.5 | 518.9 | 1,112.5 | 40.7 | 46.2 | 23.7 |
+| 7z -mx=9 | 9.2 | 249.0 | 25.0 | 3.5 | 514.5 | 1,084.5 | 54.4 | 46.4 | 23.7 |
 | **hz snabb** | 12.7 | 283.6 | 25.1 | 3.5 | 524.1 | 1,179.9 | 89.8 | 63.2 | 33.8 |
 | **hz utan knep** | 9.2 | 261.0 | 25.1 | 3.5 | 513.6 | 1,225.3 | 40.7 | 46.1 | 23.6 |
-| **hz normal** | 9.2 | 224.3 | 22.4 | 3.5 | 513.6 | 1,162.4 | 40.7 | 46.1 | 23.6 |
+| **hz normal** | 9.3 | 223.2 | 22.4 | 3.5 | 513.6 | 1,082.8 | 41.5 | 46.4 | 23.9 |
 | **hz liten** | **7.2** | **214.7** | **22.4** | 3.5 | 513.6 | **1,082.5** | **16.0** | **38.2** | **20.5** |
 
 *MiB per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
@@ -228,10 +243,11 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 | tar.zst -19 --long | 32 | 38 | 10 | 1 | 54 | 95 | 212 | 62 | 61 |
 | tar.zst -22 --ultra | 60 | 144 | 7 | 1 | 253 | 365 | 3809 | 175 | 117 |
 | tar.xz -9e | 48 | 113 | 12 | 3 | 149 | 261 | 1322 | 154 | 118 |
+| 7z -mx=9 | 23 | 31 | 3 | 1 | 37 | 57 | 115 | 78 | 83 |
 | **hz snabb** | 1 | 2 | 0 | 0 | 3 | 8 | 8 | 1 | 1 |
 | **hz utan knep** | 47 | 42 | 3 | 1 | 56 | 10 | 7400 | 93 | 124 |
-| **hz normal** | 47 | 130 | 3 | 1 | 56 | 11 | 5684 | 92 | 126 |
-| **hz liten** | 90 | 266 | 4 | 1 | 67 | 1197 | 659 | 164 | 104 |
+| **hz normal** | 8 | 121 | 3 | 1 | 57 | 107 | 122 | 13 | 11 |
+| **hz liten** | 51 | 266 | 4 | 1 | 67 | 1197 | 659 | 101 | 104 |
 
 *s per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
@@ -247,10 +263,11 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 | tar.zst -19 --long | 0 | 1 | **0** | **0** | 0 | 1 | 1 | 0 | 0 |
 | tar.zst -22 --ultra | 0 | 1 | **0** | **0** | 0 | 3 | 2 | 0 | 0 |
 | tar.xz -9e | 1 | 5 | 1 | 0 | 5 | 8 | 2 | 3 | 1 |
+| 7z -mx=9 | 1 | 6 | 0 | 0 | 4 | 12 | 2 | 3 | 1 |
 | **hz snabb** | 1 | 1 | 0 | 0 | 2 | 6 | 7 | 1 | 1 |
 | **hz utan knep** | 1 | 1 | 0 | 0 | 2 | 6 | 12 | 3 | 2 |
-| **hz normal** | 5 | 8 | 1 | 0 | 2 | 6 | 11 | 2 | 2 |
-| **hz liten** | 68 | 11 | 2 | 0 | 3 | 48 | 648 | 121 | 55 |
+| **hz normal** | 5 | 11 | 1 | 0 | 1 | 50 | 7 | 2 | 2 |
+| **hz liten** | 48 | 11 | 2 | 0 | 3 | 48 | 648 | 98 | 55 |
 
 *s per corpus; column minimum in bold. Raw sizes: kod 66, png 436, foto 25, gif 13, film 529, arkiv 1,243, logg 1,040, silesia 202, enwik8 95 MiB.*
 
@@ -275,6 +292,7 @@ Complete series per corpus. *vs. current* is the size change relative to
 | tar.zst -19 --long | 3.55 | 3.69× | −72.9 % | 1 s | 0 s | yes |
 | tar.zst -22 --ultra | **3.55** | 3.69× | −72.9 % | 1 s | 0 s | yes |
 | tar.xz -9e | 3.55 | 3.68× | −72.9 % | 3 s | 0 s | yes |
+| 7z -mx=9 | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 | **hz snabb** | 3.55 | 3.68× | −72.9 % | 0 s | 0 s | yes |
 | **hz utan knep** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
 | **hz normal** | 3.55 | 3.68× | −72.9 % | 1 s | 0 s | yes |
@@ -292,9 +310,10 @@ Complete series per corpus. *vs. current* is the size change relative to
 | tar.zst -19 --long | 513.60 | 1.03× | −1.4 % | 54 s | 0 s | yes |
 | tar.zst -22 --ultra | **513.57** | 1.03× | −1.4 % | 253 s | 0 s | yes |
 | tar.xz -9e | 518.87 | 1.02× | −0.3 % | 149 s | 5 s | yes |
+| 7z -mx=9 | 514.51 | 1.03× | −1.2 % | 37 s | 4 s | yes |
 | **hz snabb** | 524.12 | 1.01× | +0.7 % | 3 s | 2 s | yes |
 | **hz utan knep** | 513.61 | 1.03× | −1.4 % | 56 s | 2 s | yes |
-| **hz normal** | 513.62 | 1.03× | −1.4 % | 56 s | 2 s | yes |
+| **hz normal** | 513.62 | 1.03× | −1.4 % | 57 s | 1 s | yes |
 | **hz liten** | 513.62 | 1.03× | −1.4 % | 67 s | 3 s | yes |
 
 ### Archives (zip and tar.gz) — 1,242.7 MiB in 47 files
@@ -309,9 +328,10 @@ Complete series per corpus. *vs. current* is the size change relative to
 | tar.zst -19 --long | 1,120.47 | 1.11× | −8.5 % | 95 s | 1 s | yes |
 | tar.zst -22 --ultra | 1,086.81 | 1.14× | −11.3 % | 365 s | 3 s | yes |
 | tar.xz -9e | 1,112.55 | 1.12× | −9.1 % | 261 s | 8 s | yes |
+| 7z -mx=9 | 1,084.51 | 1.15× | −11.4 % | 57 s | 12 s | yes |
 | **hz snabb** | 1,179.92 | 1.05× | −3.6 % | 8 s | 6 s | yes |
 | **hz utan knep** | 1,225.33 | 1.01× | +0.1 % | 10 s | 6 s | yes |
-| **hz normal** | 1,162.43 | 1.07× | −5.1 % | 11 s | 6 s | yes |
+| **hz normal** | 1,082.83 | 1.15× | −11.6 % | 107 s | 50 s | yes |
 | **hz liten** | **1,082.45** | 1.15× | −11.6 % | 1197 s | 48 s | yes |
 
 ### Log files — 1,039.6 MiB in 36 files
@@ -326,9 +346,10 @@ Complete series per corpus. *vs. current* is the size change relative to
 | tar.zst -19 --long | 50.62 | 20.54× | −43.6 % | 212 s | 1 s | yes |
 | tar.zst -22 --ultra | 50.57 | 20.56× | −43.7 % | 3809 s | 2 s | yes |
 | tar.xz -9e | 40.75 | 25.51× | −54.6 % | 1322 s | 2 s | yes |
+| 7z -mx=9 | 54.39 | 19.11× | −39.4 % | 115 s | 2 s | yes |
 | **hz snabb** | 89.79 | 11.58× | +0.0 % | 8 s | 7 s | yes |
 | **hz utan knep** | 40.66 | 25.57× | −54.7 % | 7400 s | 12 s | yes |
-| **hz normal** | 40.66 | 25.57× | −54.7 % | 5684 s | 11 s | yes |
+| **hz normal** | 41.50 | 25.05× | −53.8 % | 122 s | 7 s | yes |
 | **hz liten** | **16.01** | 64.92× | −82.2 % | 659 s | 648 s | yes |
 
 <!-- SLUT TABELLER -->
@@ -419,15 +440,15 @@ therefore reports MiB/s of raw data through the wall clock.
 
 | corpus | hz normal pack | hz normal unpack | hz liten pack | hz liten unpack | zstd -3 pack | zstd -19 pack | xz -9e pack |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Source code | 1.4 | 14 | 0.7 | 1.0 | 387 | 2.0 | 1.4 |
-| Images (PNG) | 3.4 | 53 | 1.6 | 41 | 908 | 12 | 3.8 |
-| Photos (JPEG) | 9.4 | 29 | 6.1 | 14 | 314 | 2.6 | 2.1 |
-| Images (GIF) | 22 | >2,000 | 19 | >2,000 | 218 | 18 | 5.0 |
-| Video (h264 and VP9) | 9.4 | 329 | 7.9 | 177 | 1,176 | 9.8 | 3.6 |
-| Archives (zip and tar.gz) | 115 | 193 | 1.0 | 26 | 1,308 | 13 | 4.8 |
-| Log files | 0.2 | 96 | 1.6 | 1.6 | 1,890 | 4.9 | 0.8 |
-| Silesia (archive level) | 2.2 | 81 | 1.2 | 1.7 | 632 | 3.3 | 1.3 |
-| enwik8 (archive level) | 0.8 | 48 | 0.9 | 1.7 | 502 | 1.6 | 0.8 |
+| Source code | 8.3 | 12 | 1.3 | 1.4 | 387 | 2.0 | 1.4 |
+| Images (PNG) | 3.6 | 41 | 1.6 | 41 | 908 | 12 | 3.8 |
+| Photos (JPEG) | 8.3 | 25 | 6.1 | 14 | 314 | 2.6 | 2.1 |
+| Images (GIF) | 19 | 82 | 19 | >2,000 | 218 | 18 | 5.0 |
+| Video (h264 and VP9) | 9.2 | 477 | 7.9 | 177 | 1,176 | 9.8 | 3.6 |
+| Archives (zip and tar.gz) | 12 | 25 | 1.0 | 26 | 1,308 | 13 | 4.8 |
+| Log files | 8.5 | 142 | 1.6 | 1.6 | 1,890 | 4.9 | 0.8 |
+| Silesia (archive level) | 15 | 82 | 2.0 | 2.1 | 632 | 3.3 | 1.3 |
+| enwik8 (archive level) | 8.8 | 58 | 0.9 | 1.7 | 502 | 1.6 | 0.8 |
 
 *MiB per second, raw data through the wall clock.*
 
@@ -555,61 +576,98 @@ of hz's modes the smallest of those that dominate is counted.
 
 <!-- DOMINANS -->
 
+Against the tar pipeline's four tools — gzip, bzip2, zstd and xz — which
+is the field the question was put to:
+
 ```
 corpus     best established                 bytes    sec | hz               bytes    sec | outcome
-kod        tar.xz -9e                   9 672 348     48 | normal       9 624 447     47 | DOMINATES (-0.50 % size, -3 % time)
-png        tar.zst -22 --ultra        261 952 621    144 | normal     235 235 738    130 | DOMINATES (-10.20 % size, -10 % time)
+kod        tar.xz -9e                   9 672 348     48 | liten        7 529 283     51 | smaller, but slower (-22.16 % size, +6 % time)
+png        tar.zst -22 --ultra        261 952 621    144 | normal     234 028 534    121 | DOMINATES (-10.66 % size, -16 % time)
 foto       tar.zst -22 --ultra         26 122 192      7 | liten       23 437 604      4 | DOMINATES (-10.28 % size, -41 % time)
 gif        tar.zst -22 --ultra          3 719 184      1 | snabb        3 719 843      0 | faster, but larger (+0.02 % size, -96 % time)
-film       tar.zst -22 --ultra        538 519 656    253 | normal     538 572 362     56 | faster, but larger (+0.01 % size, -78 % time)
-arkiv      tar.zst -22 --ultra      1 139 605 520    365 | liten    1 135 031 099   1197 | smaller, but slower (-0.40 % size, +228 % time)
+film       tar.zst -22 --ultra        538 519 656    253 | normal     538 572 362     57 | faster, but larger (+0.01 % size, -77 % time)
+arkiv      tar.zst -22 --ultra      1 139 605 520    365 | normal   1 135 433 683    107 | DOMINATES (-0.37 % size, -71 % time)
 logg       tar.xz -9e                  42 728 236   1322 | liten       16 790 577    659 | DOMINATES (-60.70 % size, -50 % time)
-silesia    tar.xz -9e                  48 408 228    154 | normal      48 380 400     92 | DOMINATES (-0.06 % size, -40 % time)
+silesia    tar.xz -9e                  48 408 228    154 | liten       40 068 122    101 | DOMINATES (-17.23 % size, -35 % time)
 enwik8     tar.xz -9e                  24 832 100    118 | liten       21 508 503    104 | DOMINATES (-13.38 % size, -12 % time)
 
 dominates on 6 of 9 corpora
 ```
 
-
 *Max-thread verdict: each tool at its own best configuration. Section
 3.10 shows what that configuration is worth in cores — a tool that
 cannot use more of them does not get credit for leaving them idle.*
 
-*hz's rows for mode `liten` were measured again with 2.1 on 2026-12-21;
-the corpora are byte for byte those of the 2026-12-18 run, from which
-every other row stands. The count is six of nine, against five with 2.0,
-and the corpus that moved is `enwik8`: 8 MiB shards pack it in 104 s
-where 2.0 took 189 s and `xz -9e` takes 118 s, at 21 508 503 bytes
-against 20 637 405. `arkiv` remains a trade — 0.40 % smaller than
-`zstd -22` for three times its time.*
+*hz's `normal` rows on all nine corpora and its `liten` rows on source
+code and Silesia were measured with 2.4 on 2026-12-23; the other
+`liten` rows with 2.1 on 2026-12-21; the established packers' rows on
+2026-12-18. The corpora are byte for byte the same throughout.*
 
-*The same change cost the log corpus 7.5 % — 16 790 577 bytes against
-15 615 228 — and bought it nothing: 659 s to pack and 648 s to unpack
-against 594 s and 546 s. Its text is one block of 964 MiB, which 2.0
-already cut into thirty shards, more than the memory gate lets run at
-once, so smaller shards only gave each stream less to learn from. The
-2.1 times were also taken on a machine out of swap, which the 2.0 times
-were not. PNG is 1.35 % larger in mode `liten` for the same reason and
-the same lack of gain. Section 4.10 has the mechanism; a shard size
-that follows the block's size is the remedy and is not in 2.1.*
+Six of nine, as with 2.1 and 2.3, but not the same six. The archive
+corpus is new: the whole-block xz pass that `normal` got in 2.4 puts it
+0.37 % under `zstd -22` in a third of the time. Source code went the
+other way. There `normal` used to edge out `xz -9e` by 0.50 % in the
+same 47 seconds; with the fast encoder it is 0.66 % *larger* and done in
+8 seconds, and `liten` is 22 % smaller but 6 % slower — nothing beats xz
+on both axes at once, and either mode beats it by a wide margin on one.
+
+**With 7-Zip in the field** (`experiment/dominance.py --with-7z`) the
+count is three of nine:
+
+```
+corpus     best established                 bytes    sec | hz               bytes    sec | outcome
+kod        7z -mx=9                     9 670 396     23 | liten        7 529 283     51 | smaller, but slower (-22.14 % size, +119 % time)
+png        7z -mx=9                   261 106 589     31 | liten      225 093 942    266 | smaller, but slower (-13.79 % size, +749 % time)
+foto       tar.zst -22 --ultra         26 122 192      7 | liten       23 437 604      4 | DOMINATES (-10.28 % size, -41 % time)
+gif        tar.zst -22 --ultra          3 719 184      1 | snabb        3 719 843      0 | faster, but larger (+0.02 % size, -96 % time)
+film       tar.zst -22 --ultra        538 519 656    253 | normal     538 572 362     57 | faster, but larger (+0.01 % size, -77 % time)
+arkiv      7z -mx=9                 1 137 196 209     57 | liten    1 135 031 099   1197 | smaller, but slower (-0.19 % size, +1989 % time)
+logg       tar.xz -9e                  42 728 236   1322 | liten       16 790 577    659 | DOMINATES (-60.70 % size, -50 % time)
+silesia    tar.xz -9e                  48 408 228    154 | liten       40 068 122    101 | DOMINATES (-17.23 % size, -35 % time)
+enwik8     7z -mx=9                    24 799 970     83 | liten       21 508 503    104 | smaller, but slower (-13.27 % size, +25 % time)
+
+dominates on 3 of 9 corpora
+```
+
+7-Zip takes over as the smallest established archive on four corpora —
+source code, PNG, archives and enwik8 — and on each of them it is also
+1.4 to 6 times faster than the tool it replaced, because its LZMA2
+runs on more than one core where `xz -9e` and `zstd -22 --ultra` do
+not. hz still makes the smaller archive on every one of the four (22 %,
+14 %, 0.2 % and 13 % smaller in `liten`), but not in less time. The
+verdict the other way round is that 7-Zip is never smaller *and* faster
+than an hz mode on any corpus: `normal` is within 1 % of it on source
+code and enwik8 in a third and an eighth of its time, smaller and six
+times faster on Silesia, and 10 to 24 % smaller on PNG, photos and logs.
+The six-of-nine figure stands for the field it was defined on; against
+every established packer measured here the honest count is three.
+
+*The 8 MiB shards of 2.1 still cost the log corpus 7.5 % in `liten` —
+16 790 577 bytes against 15 615 228 with 2.0 — and bought it nothing:
+659 s to pack against 594 s. Its text is one block of 964 MiB, which
+2.0 already cut into thirty shards, more than the memory gate lets run
+at once. Section 4.10 has the mechanism; a shard size that follows the
+block's size is the remedy and is still open.*
 
 <!-- SLUT DOMINANS -->
 
-![Dominance per corpus: smaller and faster on 6 of 9](img/dominance-table.png)
+![Dominance per corpus against gzip, bzip2, zstd and xz: smaller and faster on 6 of 9](img/dominance-table.png)
 
-*Dominance per corpus: hz against the smallest established packer, on size and time at once.*
+*Dominance per corpus: hz against the smallest archive of gzip, bzip2, zstd and xz, on size and time at once. 7-Zip is not in this figure; with it the count is three of nine.*
 
-The pattern is not random. hz dominates where there is structure to exploit
-— source code, logs, photographs, images, mixed trees — and falls short on
-TIME, never on size, where there is nothing to exploit: film and gif are
-already entropy-coded, the archive corpus needs an entire extra LZMA pass for
-its last percent. enwik8, a single text file where neither
-deduplication, sorting nor transforms have anything to contribute, was on
-that list until 2.1 cut its one block into shards.
+The pattern is not random. hz makes the smaller archive wherever there
+is structure to exploit — source code, logs, photographs, images, text —
+and where it falls short it falls short on TIME, never on size by more
+than hundredths of a percent: film and gif are already entropy-coded,
+and on source code the context mixer needs 51 s where xz needs 48 and
+7-Zip 23.
 
 The boundary therefore does not run between data types but between
 *exploitable structure and none*: the same conclusion as H1, but measured on
-two axes instead of one.
+two axes instead of one. What 7-Zip adds to it is that the time axis is
+the contested one: a multi-threaded LZMA2 in a solid archive is a far
+stronger opponent on the clock than the tar pipeline's `xz`, and
+`normal`'s answer to it in 2.4 is the same technique (4.12).
 
 ### 3.10 Thread scaling: one core against as many as the algorithm allows
 
@@ -1823,6 +1881,262 @@ is built on — analyse twice at pack time, write down what was found, and
 let the decoder look it up: the weight coder's fitted models, the rank
 table of the token ids, the columns of the JSON lines.
 
+### 4.12 hz 2.4: LZMA2 on every core, the x86 filter, 7-Zip on the same corpora, and a Windows build
+
+Until 2.4 the pack time of `normal` was liblzma's match finder: a binary
+tree walked by one thread, 162 s for enwik8 while twenty-three cores
+watched. 2.4 writes the same LZMA2 with
+[Fast LZMA2](https://github.com/conor42/fast-lzma2) (Conor McCarthy,
+vendored in `src/fl2`), whose match finder is a radix sort that every core
+takes part in. Its output is a raw LZMA2 stream; hz builds the `.xz`
+container around it by hand — stream header, block header, CRC64, index,
+footer — so the block is an ordinary xz stream under the old codec name.
+**The format does not change:** hz 2.0 and the portable Python tool read
+a 2.4 archive, and the suite has the Python tool do it.
+
+One block, eight threads, the dictionary covering the input in both
+columns:
+
+| input | xz −9e | | Fast LZMA2 | | bytes |
+|:--|--:|--:|--:|--:|--:|
+| enwik8, 95 MiB | 24 766 756 | 139 s | 25 077 081 | 10 s | +1.25 % |
+| source code as a tar, 72 MiB | 9 671 372 | 75 s | 9 787 335 | 9 s | +1.20 % |
+| Silesia as a tar, 202 MiB | 48 368 412 | 202 s | 48 613 499 | 19 s | +0.51 % |
+| mozilla, 49 MiB | 13 376 240 | 40 s | 13 395 410 | 4 s | +0.14 % |
+| dickens, 10 MiB | 2 831 212 | 12 s | 2 868 480 | 1 s | +1.32 % |
+| x-ray, 8 MiB | 4 491 264 | 6 s | 4 460 538 | 1 s | −0.68 % |
+
+A percent for a tenth of the time is `normal`'s trade, so `normal` takes
+the fast encoder. `smal` and `ultra` are after bytes: they run both
+encoders side by side and keep the smaller stream, which costs no wall
+time — liblzma's one thread sets it, as before — and wins where the radix
+table saw further (the x-ray row). `HZ_XZ=slow|fast|both` overrides, for
+measuring. Blocks under 4 MiB stay with liblzma, which is done with them
+in seconds.
+
+Three things followed from xz being cheap:
+
+- **A block queues for the cores it can use.** Threads used to be the
+  cores divided by the blocks, which left the last large block of a pack
+  on one core beside twenty idle ones. An xz block now waits for one core
+  per 4 MiB, up to eight — the encoder gains almost in step that far
+  (49 MiB: 16.8, 8.7, 4.8, 2.7 s at 1, 2, 4 and 8 threads) — and the
+  dictionary is sized against the blocks the queue lets in at once. The
+  count comes from the block's size and `-j`, never from what is free at
+  the moment, because the encoder cuts a block once per thread: the same
+  pack twice is the same archive.
+- **The probe samples with the encoder that will write the block.** Five
+  seconds of liblzma on the 4 MiB sample were a quarter of the source
+  corpus's whole pack.
+- **`normal` gets the whole-block pass.** Where the sample cannot rank
+  xz — repeats that lie hundreds of megabytes apart — `smal` re-tried the
+  whole block with a covering dictionary. `normal` now does too, and keeps
+  the result where it wins a percent (xz restores more slowly than zstd,
+  so it has to earn the block). The archive corpus is 6.9 % smaller for
+  it and passes `zstd -22 --ultra`, which `normal` never did.
+
+**Programs get the x86 filter.** Machine code calls its functions by
+distance, so one target is a different four bytes at every call site;
+xz's BCJ filter rewrites the operand to the absolute address and the
+calls become one repeated string. `xz -9e` leaves it off. hz asks the
+sample: zstd −3 both ways first, which takes milliseconds, then xz itself
+with the filter, which has to win a percent. Such a block goes out as
+`xz9e-x86` — the `.xz` container names its filters, so liblzma undoes it
+on the way out, in every version of hz that reads xz. A filtered block is
+decoded once before it is kept: the fast encoder applies the filter
+itself, and nothing rests on that being the same function as liblzma's.
+
+| 270 programs from `/usr/bin`, 420 MB | bytes | pack |
+|:--|--:|--:|
+| hz 2.3.2 `normal` | 94 990 519 | 184 s |
+| hz 2.4 `normal`, without the filter | 95 627 483 | 20 s |
+| hz 2.4 `normal` | 92 249 803 | 25 s |
+
+2.9 % under 2.3.2 in a seventh of the time. Where code and data share a
+block the filter loses and is left off — Silesia's `mozilla` is a percent
+larger with it, and Silesia's blocks stay as they were.
+
+`normal`, before and after (the harness's rows, `results/*.json`; 2.3.2
+under `results/fore-2.4-20261223/`):
+
+| corpus | 2.3.2 bytes | pack | unpack | 2.4 bytes | pack | unpack | bytes |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| Source code | 9 624 447 | 47 s | 4.6 s | 9 735 995 | 8.0 s | 5.3 s | +1.16 % |
+| enwik8 | 24 735 442 | 126 s | 2.0 s | 25 035 314 | 11 s | 1.6 s | +1.21 % |
+| Silesia | 48 380 400 | 92 s | 2.5 s | 48 640 688 | 13 s | 2.5 s | +0.54 % |
+| PNG | 235 235 738 | 130 s | 8.2 s | 234 028 534 | 121 s | 11 s | −0.51 % |
+| Archives | 1 218 897 992 | 11 s | 6.4 s | 1 135 433 683 | 107 s | 50 s | −6.85 % |
+| Logs | 42 638 251 | 5684 s | 11 s | 43 511 255 | 122 s | 7.3 s | +2.05 % |
+
+The log corpus is the far end: its two blocks of half a gigabyte each
+took liblzma an hour and a half, and take the radix sort two minutes.
+The archive corpus pays for its 6.9 % on the way back — xz restores its
+1.2 GiB in 50 s where zstd took 6 — which is the trade the one-percent
+rule is there to judge, block by block.
+
+The three corpora without a row — gif, photos, film — hold no xz block
+and are the same bytes as before.
+
+**Every corpus and six language models against zstd −19.**
+`zstd -19 --long` is the reference, the black rule in the figure; a
+mark to the left of it is a smaller archive, a quicker pack or a quicker
+unpack.
+
+![xz, 7-Zip and hz against zstd -19: archive size, pack time and unpack time for nine corpora and six model files](img/against-zstd.png)
+
+The same in figures, three lines a corpus. zstd's own column is archive
+size in % of the input, seconds to pack and seconds to unpack. In every
+other column the size line is the archive against zstd's, − for smaller
+and + for larger, and the pack and unpack lines are how many times
+faster or slower than zstd. The best on each line is in bold
+(`python3 benchmark/overview.py`, from `results/`). hz packs the nine
+corpora as trees, 7-Zip packs them as trees into a solid `.7z`
+(`7z a -mx=9`, 7-Zip 26.00), and gzip, zstd and xz get them through
+`tar`; the six model files are packed one at a time.
+
+| | | gzip −6 | zstd −19 (reference) | xz −9e | 7z −mx=9 | hz `fast` | hz `normal` | hz `smal` |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|
+| kod | size | +55.2 % | 14.5 % | −3.6 % | −3.6 % | +33.2 % | −3.0 % | **−25.0 %** |
+|  | pack | 12× faster | 32 s | 1.5× slower | 1.4× faster | **28× faster** | 4.1× faster | 1.6× slower |
+|  | unpack | 1.8× slower | **0.19 s** | 3.3× slower | 4.6× slower | 6.7× slower | 28× slower | 250× slower |
+| enwik8 | size | +38.4 % | 26.4 % | −5.9 % | −6.0 % | +34.3 % | −5.1 % | **−18.5 %** |
+|  | pack | 8.1× faster | 61 s | 1.9× slower | 1.4× slower | **63× faster** | 5.6× faster | 1.7× slower |
+|  | unpack | 2.6× slower | **0.26 s** | 5.3× slower | 5.5× slower | 3.6× slower | 6.3× slower | 213× slower |
+| silesia | size | +29.7 % | 24.8 % | −8.0 % | −7.4 % | +25.9 % | −7.5 % | **−23.8 %** |
+|  | pack | 5.2× faster | 62 s | 2.5× slower | 1.3× slower | **76× faster** | 4.7× faster | 1.6× slower |
+|  | unpack | 2.5× slower | **0.46 s** | 5.9× slower | 6.7× slower | 1.4× slower | 5.4× slower | 212× slower |
+| logg | size | +96.0 % | 4.9 % | −19.5 % | +7.4 % | +77.4 % | −18.0 % | **−68.4 %** |
+|  | pack | 14× faster | 212 s | 6.2× slower | 1.8× faster | **27× faster** | 1.7× faster | 3.1× slower |
+|  | unpack | 2.1× slower | **0.95 s** | 1.9× slower | 2.3× slower | 7.2× slower | 7.7× slower | 682× slower |
+| png | size | +58.2 % | 59.0 % | +6.1 % | −3.1 % | +10.4 % | −13.1 % | **−16.4 %** |
+|  | pack | 1.9× faster | 38 s | 3.0× slower | 1.2× faster | **19× faster** | 3.2× slower | 7.0× slower |
+|  | unpack | 4.3× slower | **0.59 s** | 8.1× slower | 11× slower | 2.1× slower | 18× slower | 18× slower |
+| gif | size | +267.9 % | **27.1 %** | +0.1 % | +0.1 % | +0.0 % | +0.0 % | +0.0 % |
+|  | pack | 1.2× faster | 0.74 s | 3.5× slower | 1.6× slower | **12× faster** | 1.1× faster | 1.1× faster |
+|  | unpack | 4.0× slower | **0.02 s** | 2.0× slower | 2.5× slower | 3.0× slower | 8.0× slower | 1.5× slower |
+| foto | size | +0.5 % | 99.1 % | +0.4 % | +0.2 % | +0.7 % | −10.2 % | **−10.3 %** |
+|  | pack | 8.4× faster | 9.5 s | 1.3× slower | 3.8× faster | **87× faster** | 3.1× faster | 2.3× faster |
+|  | unpack | 3.5× slower | **0.04 s** | 23× slower | 12× slower | 3.2× slower | 25× slower | 45× slower |
+| film | size | +1.1 % | **97.1 %** | +1.0 % | +0.2 % | +2.0 % | +0.0 % | +0.0 % |
+|  | pack | 2.4× faster | 54 s | 2.8× slower | 1.4× faster | **19× faster** | 1.1× slower | 1.2× slower |
+|  | unpack | 4.6× slower | **0.38 s** | 14× slower | 12× slower | 4.2× slower | 2.9× slower | 7.9× slower |
+| arkiv | size | +9.2 % | 90.2 % | −0.7 % | −3.2 % | +5.3 % | −3.4 % | **−3.4 %** |
+|  | pack | 1.7× faster | 95 s | 2.7× slower | 1.7× faster | **12× faster** | 1.1× slower | 13× slower |
+|  | unpack | 3.9× slower | **1.5 s** | 5.4× slower | 8.0× slower | 4.1× slower | 34× slower | 33× slower |
+| Qwen2.5‑0.5B Q4 | size | +0.1 % | 97.0 % | +0.2 % | +0.3 % | −2.8 % | **−5.8 %** | **−5.8 %** |
+|  | pack | 2.4× faster | 53 s | 3.0× slower | as zstd | **8.1× faster** | 3.6× faster | 3.3× faster |
+|  | unpack | 6.4× slower | **0.50 s** | 13× slower | 19× slower | 1.4× slower | 1.4× slower | 1.8× slower |
+| SmolLM2‑360M f16 | size | +4.1 % | 76.1 % | −7.6 % | −7.7 % | **−13.4 %** | **−13.4 %** | **−13.4 %** |
+|  | pack | 1.3× slower | 91 s | 3.3× slower | 2.4× slower | 28× faster | **30× faster** | **30× faster** |
+|  | unpack | 2.2× slower | 3.0 s | 3.7× slower | 4.1× slower | 2.1× faster | **3.3× faster** | 2.7× faster |
+| Qwen2.5‑0.5B bf16 | size | +4.6 % | 75.7 % | −7.4 % | −7.5 % | **−12.9 %** | **−12.9 %** | **−12.9 %** |
+|  | pack | 1.2× slower | 133 s | 2.6× slower | 1.9× slower | 20× faster | **34× faster** | **34× faster** |
+|  | unpack | 2.5× slower | 3.7 s | 3.1× slower | 3.3× slower | 2.8× faster | **3.4× faster** | 3.1× faster |
+| bge‑m3 f16 | size | +0.5 % | 90.0 % | −2.7 % | −2.7 % | **−9.3 %** | **−9.3 %** | **−9.3 %** |
+|  | pack | 1.3× faster | 99 s | 2.7× slower | 1.1× faster | 8.8× faster | **14× faster** | 13× faster |
+|  | unpack | 3.2× slower | 2.8 s | 4.4× slower | 7.0× slower | **2.3× faster** | 2.2× faster | 1.9× faster |
+| Whisper‑v3 f16 | size | +0.6 % | 91.5 % | −3.2 % | −3.1 % | **−8.7 %** | **−8.7 %** | **−8.7 %** |
+|  | pack | 1.2× faster | 209 s | 2.6× slower | as zstd | **14× faster** | 6.9× faster | 12× faster |
+|  | unpack | 3.6× slower | 6.6 s | 2.2× slower | 2.5× slower | 1.9× faster | 2.1× faster | **2.6× faster** |
+| Qwen3‑8B Q5 | size | +0.5 % | 99.2 % | −0.1 % | −0.1 % | −1.7 % | **−4.2 %** | −4.2 % |
+|  | pack | 1.5× faster | 350 s | 2.6× slower | 1.1× faster | **11× faster** | 8.1× faster | 8.2× faster |
+|  | unpack | 3.0× slower | 5.9 s | 1.5× slower | 2.0× slower | 1.1× slower | **1.3× faster** | 1.2× faster |
+
+All on the same machine, 24 threads. `normal` is measured with 2.4.0 on
+every line, `fast` and `smal` with 2.4.0 on the models, and `smal` also
+on kod and silesia; the remaining `fast` and `smal` rows are the 2.3
+measurements and have not been run again. The reading: 7-Zip is xz's
+LZMA2 with a better frame around it — the same size as `xz -9e` on
+text, code and weights, packed up to twice as fast, 9 % under xz on
+PNG, and a third over it on the logs. It is never the smallest here and never the fastest. Against it hz
+`normal` is within 1 % on code, text and Silesia in a third to an
+eighth of the pack time, 10 % smaller on PNG and photos, 24 % smaller
+on logs and 4 to 7 % smaller on the models. And zstd unpacks
+quickest on every corpus, and nothing here comes near it; hz `fast`
+packs quickest on all nine, 12 to 87 times faster than zstd. `normal`
+is 3 to 18 % under zstd on text, code, logs and PNG, packs four to six
+times faster on code and text, and unpacks five to thirty times
+slower. `smal` is 16 to 68 % under it where a context mixer gets to
+work, and unpacks hundreds of times slower, as slowly as it packs. On
+model files the order turns: hz is 4 to 13 % smaller, packs 3 to 34
+times faster and, on the unquantised ones, unpacks two to
+three times faster. Where zstd unpacks in hundredths of a second (gif,
+foto) the unpack ratios are ratios of very small numbers.
+
+**Six language models, by the byte.** Six model files, each through hz in `fast`, `normal` and `smal` and
+through three packers everybody has (`python3 benchmark/models.py`,
+`results/models.json`, hz 2.4.0, 2026-12-23). Archive size as a share of
+the file:
+
+| model | bytes | gzip −6 | zstd −19 | xz −9e | hz `fast` | hz `normal` | hz `smal` | `normal` against the best of the three |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| Qwen2.5 0.5B, Q4_K_M (GGUF) | 491 400 032 | 97.1 % | 97.0 % | 97.2 % | 94.3 % | 91.4 % | 91.4 % | −5.8 % |
+| SmolLM2 360M, 16-bit floats (safetensors) | 723 674 912 | 79.2 % | 76.1 % | 70.3 % | 65.9 % | 65.9 % | 65.9 % | −6.3 % |
+| Qwen2.5 0.5B, bf16 (safetensors) | 988 097 824 | 79.2 % | 75.7 % | 70.1 % | 66.0 % | 66.0 % | 66.0 % | −5.9 % |
+| bge-m3, fp16 (GGUF) | 1 157 671 200 | 90.5 % | 90.0 % | 87.6 % | 81.7 % | 81.7 % | 81.7 % | −6.8 % |
+| Whisper large-v3, fp16 (ggml) | 3 095 033 483 | 92.1 % | 91.5 % | 88.7 % | 83.6 % | 83.6 % | 83.6 % | −5.7 % |
+| Qwen3 8B, Q5_K_M (GGUF) | 5 851 112 224 | 99.6 % | 99.2 % | 99.1 % | 97.5 % | 95.0 % | 95.0 % | −4.1 % |
+| **all six** | 12 306 989 675 | 93.9 % | 93.1 % | 91.3 % | 88.0 % | 86.7 % | 86.7 % | −5.0 % |
+
+Pack time, and what hz takes to restore the file to disk with its
+checksum:
+
+| model | gzip −6 | zstd −19 | xz −9e | hz `fast` | hz `normal` | hz `smal` | hz restores |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| Qwen2.5 0.5B, Q4_K_M (GGUF) | 23 s | 53 s | 159 s | 7 s | 15 s | 16 s | 1 s |
+| SmolLM2 360M, 16-bit floats (safetensors) | 115 s | 91 s | 302 s | 3 s | 3 s | 3 s | 1 s |
+| Qwen2.5 0.5B, bf16 (safetensors) | 157 s | 133 s | 348 s | 7 s | 4 s | 4 s | 1 s |
+| bge-m3, fp16 (GGUF) | 77 s | 99 s | 271 s | 11 s | 7 s | 8 s | 1 s |
+| Whisper large-v3, fp16 (ggml) | 181 s | 209 s | 534 s | 15 s | 30 s | 17 s | 3 s |
+| Qwen3 8B, Q5_K_M (GGUF) | 238 s | 350 s | 926 s | 32 s | 43 s | 43 s | 4 s |
+
+hz knows a model file by its first bytes and gives it to the weight
+coder in every mode — a static model per tensor and rANS, on every core
+— which is why the three modes agree: `normal` and `smal` are the same
+bytes, and `fast` differs only on the quantised files, where it skips
+the pass that learns record layouts. Floating-point weights give up a
+sixth to a third of their size; a quantised file has 5 % to give where gzip, zstd
+and xz find under 1 %. Every hz archive was unpacked and compared with
+the model bit for bit. gzip was measured in this run; the zstd and xz
+rows are from the earlier measurement of the same files
+(`results/weights.json`), since `xz -9e` takes three to fifteen minutes
+a model.
+
+**7-Zip, row by row.** On the nine corpora (`results/*.json`, row
+`7z -mx=9`; every archive unpacked and compared with its source):
+
+| corpus | 7-Zip MiB | pack | unpack | hz `normal` MiB | pack | unpack | `normal` against 7-Zip |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| Source code | 9.22 | 23 s | 0.9 s | 9.28 | 8.0 s | 5.3 s | +0.7 % |
+| Images (PNG) | 249.01 | 31 s | 6.3 s | 223.19 | 121 s | 11 s | −10.4 % |
+| Photos (JPEG) | 24.95 | 2.5 s | 0.5 s | 22.36 | 3.0 s | 1.0 s | −10.4 % |
+| Images (GIF) | 3.55 | 1.2 s | 0.1 s | 3.55 | 0.7 s | 0.2 s | −0.0 % |
+| Video | 514.51 | 37 s | 4.4 s | 513.62 | 57 s | 1.1 s | −0.2 % |
+| Archives | 1,084.51 | 57 s | 12 s | 1,082.83 | 107 s | 50 s | −0.2 % |
+| Log files | 54.39 | 115 s | 2.2 s | 41.50 | 122 s | 7.3 s | −23.7 % |
+| Silesia | 46.43 | 78 s | 3.1 s | 46.39 | 13 s | 2.5 s | −0.1 % |
+| enwik8 | 23.65 | 83 s | 1.4 s | 23.88 | 11 s | 1.6 s | +0.9 % |
+
+The model files were decoded by 7-Zip to nowhere, which checks its CRC
+and is not a byte comparison. RAR and zip have not been measured.
+
+**A native Windows binary.** `hz.exe` is the same C++ program built for
+64-bit Windows: one statically linked file with zstd, liblzma and zlib
+inside, cross-compiled on Linux with zig. Archives are the same bytes in
+the same format in both directions; all that knows which system it is on
+is `src/cpp/os.hpp` and its two implementations. An unpack on Windows
+refuses the names only Windows can be led astray by — `\` and `:`,
+trailing dots and spaces, devices such as `CON` and `NUL`, two names
+that differ only in case, and short names where the archive creates
+links. It has been tested under Wine 10 (`tests/windows.sh`, 27 checks:
+both directions in all four modes, pipes, names that are not ASCII,
+twenty hostile archives). **It has not been run on a real Windows
+machine**: links on NTFS, junctions, a real console and a file system
+that itself folds case are untested.
+
+**Licence.** The tree is GPL-2.0-only; Fast LZMA2 is
+vendored under its BSD/GPLv2 dual licence.
+
 ## 5. Correctness
 
 ### 5.1 Restoration
@@ -1914,6 +2228,14 @@ register used is decided by the stream's own magic rather than by the version
 field, which sits inside the compressed register. The reverse does not hold:
 an hz built before 2026-11-18 cannot read a v3 archive. The test suite
 covers all three versions.
+
+**2.4 (2026-12-24).** The format is unchanged: an xz block written by
+the fast encoder is an ordinary `.xz` stream under the old codec name,
+and an x86-filtered block (`xz9e-x86`) names its filter in the stream,
+so liblzma undoes it in every version that reads xz. Archives written
+by 2.4 unpack identically with 2.0 and 2.3.2, the portable Python tool
+reads their xz blocks, and archives written by 2.0 to 2.3.2 unpack
+identically with 2.4 (the suite, 134 checks).
 
 ### 5.4 The evaluation's own error source: a living corpus
 
@@ -2341,6 +2663,24 @@ they carry a measured value rather than a guess.
     other load. Remedy: set the budget to a share of the machine's TOTAL
     memory rather than its free memory, and state the share in the report.
 
+15. **The Windows build has only met Wine** (4.12). Links on NTFS,
+    junctions, a real console and a case-folding file system are
+    untested; nothing here says `hz.exe` is wrong on them, and nothing
+    says it is right.
+
+16. **Not every row is a 2.4 row.** `normal` was measured again with
+    2.4 on all nine corpora and `liten` on source code and Silesia; the
+    remaining `liten` rows are 2.1's and the `snabb` rows 2.0's to
+    2.3's, on unchanged corpora. The context mixers did not change in
+    2.4, so the sizes stand; the times were taken on other days.
+
+17. **Against 7-Zip the time axis is lost on four corpora** (3.9).
+    `normal` answers it on text by being a third to an eighth of the
+    time for under 1 % more bytes, but on PNG and archives hz is both
+    the smaller and the slower: the PNG transform's recipe search and
+    the whole-block xz pass cost 121 s and 107 s where 7-Zip takes 31
+    and 57. RAR and zip are not measured at all.
+
 Outside the evaluation: git packfiles (the same recipe approach as PNG,
 untested) and the GPU mode — measured separately, with the conclusion that
 LZ77 matching is accelerated 2.5 times but that serial entropy coding bounds
@@ -2370,5 +2710,8 @@ bash experiment/ablation.sh png zstd19
 bash experiment/sorting.sh                          # sorting vs. window size (7.1)
 bash experiment/archive-window.sh                      # hypothesis test of 4.2
 python3 experiment/duplicates.py
+python3 benchmark/measure.py <corpus> '7z -mx=9'      # 7-Zip, one row (2.1)
+python3 experiment/dominance.py [--with-7z]           # the verdicts of 3.9
+python3 benchmark/overview.py                         # the table against zstd (4.12)
 python3 report/evaluation.py                      # fills the tables here
 ```

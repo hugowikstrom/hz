@@ -358,7 +358,7 @@ def thread_scaling() -> str:
              'tar.bz2 -9': 'bzip2 −9', 'tar.zst -3 (dagens)': 'zstd −3',
              'tar.zst -19 --long': 'zstd −19 --long', 'tar.zst -22 --ultra': 'zstd −22 --ultra',
              'tar.xz -9e': 'xz −9e', 'tar.br -q 11': 'brotli −q 11',
-             'nvz snabb': 'hz fast', 'nvz normal': 'hz normal', 'nvz liten': 'hz small'}
+             'nvz snabb': 'hz fast', 'nvz normal': 'hz normal', 'nvz liten': 'hz smal'}
     data = {}
     for c in corpora:
         f = ROOT / 'results' / f'threads-{c}.json'
