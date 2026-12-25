@@ -1,0 +1,195 @@
+{
+ "corpus": "modell",
+ "filer": {
+  "traning/corpus.jsonl": {
+   "rabyte": 106904170,
+   "matningar": {
+    "hz fast": {
+     "packare": "hz fast",
+     "byte": 36031643,
+     "packsek": 1.47,
+     "uppacksek": 1.24,
+     "identisk": true,
+     "kodekar": [
+      "zstd3"
+     ],
+     "avkodsek": 0.229
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 25512925,
+     "packsek": 15.44,
+     "uppacksek": 5.98,
+     "identisk": true,
+     "kodekar": [
+      "xz9e-j0"
+     ],
+     "avkodsek": 1.622
+    },
+    "hz small": {
+     "packare": "hz small",
+     "byte": 21873832,
+     "packsek": 55.04,
+     "uppacksek": 50.26,
+     "identisk": true,
+     "kodekar": [
+      "davinci-p"
+     ],
+     "avkodsek": 49.335
+    }
+   }
+  },
+  "traning/qwen-u32.bin": {
+   "rabyte": 50583516,
+   "matningar": {
+    "hz fast": {
+     "packare": "hz fast",
+     "byte": 17660663,
+     "packsek": 0.36,
+     "uppacksek": 0.21,
+     "identisk": true,
+     "kodekar": [
+      "zstd3"
+     ],
+     "avkodsek": 0.092
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 11647618,
+     "packsek": 8.66,
+     "uppacksek": 0.93,
+     "identisk": true,
+     "kodekar": [
+      "xz9e"
+     ],
+     "avkodsek": 0.808
+    },
+    "hz small": {
+     "packare": "hz small",
+     "byte": 11627078,
+     "packsek": 72.94,
+     "uppacksek": 2.16,
+     "identisk": true,
+     "kodekar": [
+      "xz9e"
+     ],
+     "avkodsek": 0.847
+    }
+   }
+  },
+  "traning/short.jsonl": {
+   "rabyte": 78071118,
+   "matningar": {
+    "hz fast": {
+     "packare": "hz fast",
+     "byte": 16900446,
+     "packsek": 0.56,
+     "uppacksek": 0.59,
+     "identisk": true,
+     "kodekar": [
+      "zstd3"
+     ],
+     "avkodsek": 0.152
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 9767525,
+     "packsek": 57.08,
+     "uppacksek": 1.1,
+     "identisk": true,
+     "kodekar": [
+      "tensor"
+     ],
+     "avkodsek": 0.274
+    },
+    "hz small": {
+     "packare": "hz small",
+     "byte": 8037896,
+     "packsek": 60.51,
+     "uppacksek": 58.31,
+     "identisk": true,
+     "kodekar": [
+      "argus-p"
+     ],
+     "avkodsek": 57.515
+    }
+   }
+  },
+  "traning/tokens-u16.bin": {
+   "rabyte": 78700934,
+   "matningar": {
+    "hz fast": {
+     "packare": "hz fast",
+     "byte": 28660228,
+     "packsek": 0.67,
+     "uppacksek": 0.8,
+     "identisk": true,
+     "kodekar": [
+      "zstd3"
+     ],
+     "avkodsek": 0.169
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 20592312,
+     "packsek": 12.34,
+     "uppacksek": 1.56,
+     "identisk": true,
+     "kodekar": [
+      "xz9e"
+     ],
+     "avkodsek": 1.379
+    },
+    "hz small": {
+     "packare": "hz small",
+     "byte": 19592032,
+     "packsek": 143.39,
+     "uppacksek": 43.82,
+     "identisk": true,
+     "kodekar": [
+      "davinci-p"
+     ],
+     "avkodsek": 42.957
+    }
+   }
+  },
+  "traning/tokens-u32.bin": {
+   "rabyte": 157401868,
+   "matningar": {
+    "hz fast": {
+     "packare": "hz fast",
+     "byte": 35193414,
+     "packsek": 2.16,
+     "uppacksek": 27.91,
+     "identisk": true,
+     "kodekar": [
+      "zstd3"
+     ],
+     "avkodsek": 0.295
+    },
+    "hz normal": {
+     "packare": "hz normal",
+     "byte": 21366773,
+     "packsek": 36.89,
+     "uppacksek": 3.5,
+     "identisk": true,
+     "kodekar": [
+      "xz9e"
+     ],
+     "avkodsek": 1.608
+    },
+    "hz small": {
+     "packare": "hz small",
+     "byte": 20347267,
+     "packsek": 266.52,
+     "uppacksek": 63.03,
+     "identisk": true,
+     "kodekar": [
+      "davinci-p"
+     ],
+     "avkodsek": 62.654
+    }
+   }
+  }
+ }
+}
