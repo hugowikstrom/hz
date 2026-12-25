@@ -1038,7 +1038,7 @@ never edit them by hand.
 
 ![The full matrix: every corpus, every packer and its algorithm](report/img/full-matrix.png)
 
-*All nine corpora against every packer; every number regenerates from `results/*.json`.*
+*Every corpus and six language models against every packer. A cell is how much smaller the archive is than the raw data: 100 MB packed to 10 MB reads −90 %. Every number regenerates from `results/*.json`.*
 
 <!-- TABELLER -->
 

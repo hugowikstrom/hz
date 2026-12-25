@@ -207,7 +207,7 @@ unpack time. The silesia and enwik8 columns refer to the archive level
 
 ![Every corpus, every packer and its algorithm](img/full-matrix.png)
 
-*The full matrix at a glance: every corpus against every packer and its algorithm.*
+*The full matrix at a glance: every corpus and six language models against every packer and its algorithm. A cell is how much smaller the archive is than the raw data — 100 MB packed to 10 MB reads −90 % — with pack and unpack seconds in small print. The models were measured only with the seven packers that have a figure in their rows.*
 
 <!-- MATRIS -->
 
